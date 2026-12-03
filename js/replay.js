@@ -67,6 +67,9 @@ const HKReplayPlayer = (() => {
         },
         getLeader: () => {
           return this.mockEngine.getSortedRunners()[0];
+        },
+        getPlayerRunner: () => {
+          return this.mockEngine.runners.find(r => r.isPlayer) || null;
         }
       };
 
@@ -112,6 +115,7 @@ const HKReplayPlayer = (() => {
       const f = Math.max(0, Math.min(1, frac01));
       this.currentTime = this.startTime + f * Math.max(0.01, this.endTime - this.startTime);
       this._applyFrameAt(this.currentTime);
+      this.renderer.snapCamera();
       this.renderer.render(this.mockEngine);
       this._notifyUI();
     }
@@ -120,6 +124,7 @@ const HKReplayPlayer = (() => {
       this.currentTime = this.startTime;
       this.mockEngine.particles = [];
       this._applyFrameAt(this.currentTime);
+      this.renderer.snapCamera();
       this.renderer.render(this.mockEngine);
       this._notifyUI();
     }
@@ -128,6 +133,7 @@ const HKReplayPlayer = (() => {
       this.currentTime = this.straightJumpTime;
       this.mockEngine.particles = [];
       this._applyFrameAt(this.currentTime);
+      this.renderer.snapCamera();
       this.renderer.render(this.mockEngine);
       this._notifyUI();
       if (!this.playing) this.play();
