@@ -1,0 +1,833 @@
+// ============================================================
+// 香江駿馬 - 實時賽事物理與 AI / 騎師操控引擎 (engine.js)
+// ============================================================
+
+const HKRaceEngine = (() => {
+  const NUM_LANES = 7; // 0 = 最內欄 (慳位), 6 = 最外疊
+  const TIME_SCALE = 2.45; // 模擬倍速 (讓 1200m 約 29 秒完成，節奏緊湊刺激)
+  const HORSE_LENGTH_M = 2.45; // 1 個馬位約 2.45 米
+
+  class RaceEngine {
+    constructor(race, options = {}) {
+      this.race = race;
+      this.mode = options.mode || 'betting'; // 'jockey' | 'betting'
+      this.playerHorseNum = options.playerHorseNum || null;
+      this.betHorseNums = new Set(options.betHorseNums || []);
+      this.onCommentary = options.onCommentary || (() => {});
+      this.onFinish = options.onFinish || (() => {});
+      this.onGateEvent = options.onGateEvent || (() => {});
+      this.onWhipFeedback = options.onWhipFeedback || (() => {});
+
+      this.phase = 'countdown'; // countdown | gate_window | running | photo_slowmo | finished
+      this.countdownTimer = 3.0;
+      this.lastCountdownSec = 4;
+      this.gateOpenTime = 0;
+      this.gateWindowDuration = 0.60;
+      this.playerGatePressed = false;
+      this.playerGateQuality = null;
+
+      this.elapsedReal = 0;      // 真實經過秒數
+      this.raceClockSec = 0;     // 模擬賽事顯示秒數 (真實馬賽時間感)
+      this.playbackSpeed = 1.0;  // 觀賽倍速 (僅限公眾下注模式)
+      this.cameraTargetNum = this.playerHorseNum; // 鏡頭跟隨馬匹 (null = 領先馬)
+
+      // 玩家操控輸入狀態
+      this.input = {
+        up: false,
+        down: false,
+        hold: false,
+        urge: false
+      };
+
+      // 節奏打鞭條 (0..1 來回擺動)
+      this.rhythmPhase = 0;
+      this.rhythmValue = 0.5;
+      this.whipCooldown = 0;
+      this.whipsUsed = 0;
+      this.maxWhips = 12;
+
+      // 騎師賽後統計
+      this.jockeyStats = {
+        gateGrade: '普通',
+        perfectWhips: 0,
+        totalWhips: 0,
+        draftSeconds: 0,
+        boxedSeconds: 0,
+        innerRailSeconds: 0
+      };
+
+      // 評述進度標記
+      this.milestones = {
+        early: false,
+        halfway: false,
+        bend: false,
+        straight: false,
+        final200: false,
+        photo: false,
+        boxedWarnTimer: 0
+      };
+
+      this.isPhotoFinish = false;
+      this.photoSnapshotTaken = false;
+      this.finishOrder = [];
+      this.particles = [];
+
+      // 賽事重播關鍵影格錄製 (約 12.5 fps 採樣，重播時 60fps 線性插值)
+      this.replayFrames = [];
+      this.replayEvents = [];
+      this._replaySampleAccum = 0;
+
+      this._initRunners();
+    }
+
+    _emitCommentary(msg, meta = {}) {
+      if (this.replayEvents) {
+        this.replayEvents.push({ t: this.raceClockSec, msg });
+      }
+      this.onCommentary(msg, meta);
+    }
+
+    _recordReplayFrame(force = false) {
+      if (!force && this._replaySampleAccum < 0.075) return;
+      this._replaySampleAccum = 0;
+      this.replayFrames.push({
+        t: this.raceClockSec,
+        phase: this.phase,
+        runners: this.runners.map(r => ({
+          n: r.horse.number,
+          x: r.x,
+          l: r.lane,
+          s: r.speed,
+          sp: r.stridePhase,
+          wb: r.whipBoostTimer,
+          wa: r.whipAnimTimer,
+          d: r.isDrafting ? 1 : 0,
+          b: r.isBoxed ? 1 : 0,
+          f: r.finished ? 1 : 0
+        }))
+      });
+    }
+
+    _initRunners() {
+      const dist = this.race.distance;
+      const going = this.race.going;
+      const numHorses = this.race.horses.length;
+
+      this.runners = this.race.horses.map((horse) => {
+        const isPlayer = this.mode === 'jockey' && horse.number === this.playerHorseNum;
+        // 檔位對應初始跑道 (內檔靠 0 欄，外檔靠外疊)
+        const startLane = ((horse.draw - 1) / Math.max(1, numHorses - 1)) * (NUM_LANES - 1.4) + 0.2;
+
+        // 計算馬匹最高基準速度 (約 15.6 ~ 17.6 m/s)
+        const weightPenalty = (horse.weight - 122) * 0.015;
+        const baseTopSpeed =
+          15.55 +
+          (horse.stats.speed - 60) * 0.044 +
+          (horse.jockey.skill - 80) * 0.012 +
+          horse.paddock.bonus * 0.035 -
+          weightPenalty;
+
+        const maxSpeed = baseTopSpeed * going.speedMod * horse.surfaceFit * horse.goingFit;
+        // 體力上限 (影響耐力持久度)
+        const maxStamina = (88 + (horse.stats.stamina - 60) * 0.95) * going.staminaMod;
+        // 加速度與爆發力
+        const accelPower = 0.85 + (horse.stats.accel - 60) * 0.014;
+        // 狀態微幅隨機性 (讓賽果保有真實懸念)
+        const raceDayForm = HKData.rand(0.982, 1.022);
+
+        return {
+          horse,
+          isPlayer,
+          isBacked: this.betHorseNums.has(horse.number),
+          x: 0,                     // 已跑距離 (米)
+          lane: startLane,          // 當前跑道線 (0 = 內欄, 6 = 外疊)
+          targetLane: startLane,
+          speed: 0,                 // 當前速度 (m/s)
+          maxSpeed: maxSpeed * raceDayForm,
+          stamina: maxStamina,
+          maxStamina,
+          accelPower,
+          stridePhase: Math.random() * Math.PI * 2,
+          whipBoostTimer: 0,
+          whipAnimTimer: 0,
+          whipPower: 0,
+          isDrafting: false,
+          isBoxed: false,
+          isFatigued: false,
+          finished: false,
+          finishTime: null,
+          rank: horse.draw,
+          // AI 決策計時器
+          aiLaneTimer: HKData.rand(0.6, 1.6),
+          aiWhipTimer: HKData.rand(1.0, 2.5),
+          aiTargetEffort: horse.style.earlyTarget,
+          // 決定這匹馬在直路何時發力 (尚餘距離)
+          aiKickDist: horse.style.id === 'closer' ? HKData.rand(360, 460)
+                    : horse.style.id === 'midfield' ? HKData.rand(330, 420)
+                    : HKData.rand(260, 350)
+        };
+      });
+    }
+
+    // 玩家輸入：出閘 / 打鞭 (Space 或按鈕)
+    triggerAction() {
+      if (this.mode !== 'jockey') return;
+      const player = this.getPlayerRunner();
+      if (!player || player.finished) return;
+
+      // 1. 倒數搶閘 (太早按)
+      if (this.phase === 'countdown') {
+        if (this.countdownTimer < 0.7 && !this.playerGatePressed) {
+          this.playerGatePressed = true;
+          this.playerGateQuality = 'early';
+          this.jockeyStats.gateGrade = '搶閘受阻';
+          this.onGateEvent({ type: 'early', text: '⚠️ 過早搶閘！出閘微受阻' });
+          HKSound.playClick();
+        }
+        return;
+      }
+
+      // 2. 開閘瞬間反應視窗
+      if (this.phase === 'gate_window' && !this.playerGatePressed) {
+        this.playerGatePressed = true;
+        const reaction = this.elapsedReal - this.gateOpenTime;
+        if (reaction <= 0.24) {
+          this.playerGateQuality = 'perfect';
+          this.jockeyStats.gateGrade = '神速出閘 (S)';
+          player.speed = Math.max(player.speed, 11.5);
+          player.whipBoostTimer = 0.9;
+          player.whipPower = 1.10;
+          this.onGateEvent({ type: 'perfect', text: '⚡ 神速出閘！完美反應！' });
+          this.onCommentary(HKData.COMMENTARY.playerPerfectGate(player.horse), { priority: 2, excitement: 0.5 });
+          HKSound.playWhip(true);
+        } else {
+          this.playerGateQuality = 'good';
+          this.jockeyStats.gateGrade = '穩健出閘 (A)';
+          player.speed = Math.max(player.speed, 9.2);
+          this.onGateEvent({ type: 'good', text: '👍 穩健出閘！' });
+          HKSound.playClick();
+        }
+        return;
+      }
+
+      // 3. 比賽途中：節奏打鞭衝刺
+      if (this.phase === 'running' || this.phase === 'photo_slowmo') {
+        if (this.whipCooldown > 0) return;
+        if (this.whipsUsed >= this.maxWhips) {
+          this.onWhipFeedback({ type: 'limit', text: '已達規例鞭數上限，請用推騎 (→) 推進！' });
+          return;
+        }
+        if (player.stamina < 8) {
+          this.onWhipFeedback({ type: 'tired', text: '馬匹體力透支，無法加速！' });
+          return;
+        }
+
+        this.whipsUsed++;
+        this.jockeyStats.totalWhips++;
+        this.whipCooldown = 0.55;
+        player.whipAnimTimer = 0.35;
+
+        // 檢查節奏條是否命中黃金甜蜜區 (0.38 ~ 0.62)
+        const distFromCenter = Math.abs(this.rhythmValue - 0.5);
+        if (distFromCenter <= 0.13) {
+          this.jockeyStats.perfectWhips++;
+          player.whipBoostTimer = 1.25;
+          player.whipPower = 1.115;
+          player.stamina = Math.max(0, player.stamina - 4.8);
+          HKSound.playWhip(true);
+          this.onWhipFeedback({ type: 'perfect', text: '🔥 完美鞭策！步幅大開！' });
+          this._spawnBoostParticles(player, true);
+        } else if (distFromCenter <= 0.25) {
+          player.whipBoostTimer = 0.9;
+          player.whipPower = 1.065;
+          player.stamina = Math.max(0, player.stamina - 6.8);
+          HKSound.playWhip(false);
+          this.onWhipFeedback({ type: 'good', text: '⚡ 有效催策！' });
+          this._spawnBoostParticles(player, false);
+        } else {
+          player.whipBoostTimer = 0.55;
+          player.whipPower = 1.025;
+          player.stamina = Math.max(0, player.stamina - 10.5);
+          HKSound.playWhip(false);
+          this.onWhipFeedback({ type: 'miss', text: '💦 節奏失準！體力消耗大增' });
+        }
+      }
+    }
+
+    getPlayerRunner() {
+      if (!this.playerHorseNum) return null;
+      return this.runners.find(r => r.horse.number === this.playerHorseNum) || null;
+    }
+
+    setPlaybackSpeed(spd) {
+      if (this.mode === 'betting') {
+        this.playbackSpeed = spd;
+      }
+    }
+
+    setCameraTarget(horseNum) {
+      this.cameraTargetNum = horseNum;
+    }
+
+    // 主更新循環 (每幀呼叫，dtReal 為真實幀時間秒數)
+    update(dtReal) {
+      const clampedDt = Math.min(0.05, dtReal);
+      this.elapsedReal += clampedDt;
+
+      // 更新節奏打鞭條 (速度隨馬匹步頻微調)
+      this.rhythmPhase += clampedDt * 4.4;
+      this.rhythmValue = (Math.sin(this.rhythmPhase) + 1) * 0.5;
+      if (this.whipCooldown > 0) this.whipCooldown = Math.max(0, this.whipCooldown - clampedDt);
+
+      // 1. 倒數開閘階段
+      if (this.phase === 'countdown') {
+        this.countdownTimer -= clampedDt;
+        const sec = Math.ceil(this.countdownTimer);
+        if (sec < this.lastCountdownSec && sec > 0) {
+          this.lastCountdownSec = sec;
+          HKSound.playCountdown(false);
+        }
+        if (this.countdownTimer <= 0) {
+          this._openGates();
+        }
+        return;
+      }
+
+      if (this.phase === 'finished') {
+        this._updateParticles(clampedDt);
+        return;
+      }
+
+      // 檢查玩家是否錯過出閘反應視窗
+      if (this.phase === 'gate_window') {
+        if (this.elapsedReal - this.gateOpenTime > this.gateWindowDuration) {
+          this.phase = 'running';
+          if (this.mode === 'jockey' && !this.playerGatePressed) {
+            const p = this.getPlayerRunner();
+            this.playerGateQuality = 'slow';
+            this.jockeyStats.gateGrade = '略為漏閘 (C)';
+            this.onGateEvent({ type: 'slow', text: '😬 略為漏閘！快推騎追趕' });
+            if (p) this.onCommentary(HKData.COMMENTARY.playerSlowGate(p.horse), { priority: 2, excitement: 0.4 });
+          }
+        }
+      }
+
+      // 決定模擬時間步長
+      let speedMult = this.mode === 'betting' ? this.playbackSpeed : 1.0;
+      if (this.phase === 'photo_slowmo') {
+        speedMult = 0.35; // 終點影相慢動作！
+      }
+      const simDt = clampedDt * TIME_SCALE * speedMult;
+      this.raceClockSec += simDt;
+
+      // 判斷是否處於彎道 (最後直路前 450m ~ 直路起點為轉彎段)
+      const dist = this.race.distance;
+      const straightLen = this.race.venue.straightLength;
+
+      // 更新每一匹馬的狀態
+      for (const r of this.runners) {
+        if (r.finished) {
+          // 過終點後自然減速收韁
+          r.speed = Math.max(6, r.speed * (1 - clampedDt * 1.4));
+          r.x += r.speed * simDt * 0.7;
+          r.stridePhase += r.speed * clampedDt * 0.9;
+          continue;
+        }
+
+        const remaining = dist - r.x;
+        const progress = r.x / dist;
+        const inBend = dist > 1000 && remaining > straightLen && remaining < straightLen + 360;
+
+        // 偵測遮擋 (Drafting) 與 前方受阻 (Boxed-in)
+        const traffic = this._checkTraffic(r);
+        r.isDrafting = traffic.drafting;
+        r.isBoxed = traffic.boxed;
+
+        // 玩家操控 vs AI 操控
+        let effort = 0.90;
+        if (r.isPlayer) {
+          // 移欄操控
+          const laneSpeed = 2.65;
+          if (this.input.up) r.lane = Math.max(0.15, r.lane - laneSpeed * clampedDt);
+          if (this.input.down) r.lane = Math.min(NUM_LANES - 0.85, r.lane + laneSpeed * clampedDt);
+          r.targetLane = r.lane;
+
+          // 步速控制
+          if (this.input.hold) {
+            effort = 0.81;
+          } else if (this.input.urge) {
+            effort = 1.00;
+          } else {
+            effort = 0.915;
+          }
+
+          // 統計騎師策騎數據
+          if (r.isDrafting) this.jockeyStats.draftSeconds += clampedDt;
+          if (r.isBoxed) this.jockeyStats.boxedSeconds += clampedDt;
+          if (r.lane < 1.3) this.jockeyStats.innerRailSeconds += clampedDt;
+
+          // 塞車提醒評述
+          if (r.isBoxed && this.milestones.boxedWarnTimer <= 0 && remaining < 600) {
+            this.milestones.boxedWarnTimer = 5.5;
+            this.onCommentary(HKData.COMMENTARY.playerBoxed(), { priority: 2, excitement: 0.65 });
+          }
+        } else {
+          effort = this._updateAI(r, remaining, progress, inBend, clampedDt, traffic);
+        }
+
+        // 處理鞭策爆發
+        let boostMult = 1.0;
+        if (r.whipBoostTimer > 0) {
+          r.whipBoostTimer = Math.max(0, r.whipBoostTimer - clampedDt);
+          boostMult = r.whipPower;
+        }
+        if (r.whipAnimTimer > 0) {
+          r.whipAnimTimer = Math.max(0, r.whipAnimTimer - clampedDt);
+        }
+
+        // 跑法天然優勢 (早段 vs 末段)
+        let styleBonus = 1.0;
+        if (progress < 0.35 && r.horse.style.id === 'front') styleBonus = 1.025;
+        if (remaining < straightLen && r.horse.style.id === 'closer') styleBonus = 1.04;
+        if (remaining < straightLen && r.horse.style.id === 'midfield') styleBonus = 1.02;
+
+        // 彎位蝕位 (外疊比內欄多走彎路)
+        const bendPenalty = inBend ? (1 - (r.lane / NUM_LANES) * 0.042 * (0.6 + this.race.venue.turnTightness)) : 1.0;
+
+        // 體力衰減計算
+        let drainRate = 0;
+        if (effort > 0.86) {
+          drainRate = (effort - 0.82) * 17.5;
+        } else {
+          // 留力狀態可緩慢節省/微回氣
+          drainRate = -1.2;
+        }
+        if (r.isDrafting && drainRate > 0) {
+          drainRate *= 0.62; // 遮擋節省 38% 體力！
+        }
+        // 距離長短正規化 (讓 1000m 到 2000m 的體力消耗曲線都合理)
+        const distScale = 1200 / dist;
+        r.stamina = Math.max(0, Math.min(r.maxStamina, r.stamina - drainRate * distScale * simDt * 0.42));
+
+        // 體力不足導致力弱
+        let fatigueMult = 1.0;
+        const stamPct = r.stamina / r.maxStamina;
+        if (stamPct < 0.14) {
+          r.isFatigued = true;
+          fatigueMult = 0.84 + (stamPct / 0.14) * 0.14;
+        } else {
+          r.isFatigued = false;
+        }
+
+        // 計算目標速度
+        let targetSpeed = r.maxSpeed * effort * boostMult * styleBonus * bendPenalty * fatigueMult;
+
+        // 若正前方受阻 (塞車)，速度被前馬限制
+        if (traffic.boxed && traffic.blockerSpeed < targetSpeed) {
+          targetSpeed = Math.max(6, traffic.blockerSpeed * 0.985);
+        }
+
+        // 平滑加減速
+        const accelRate = targetSpeed > r.speed ? (4.8 * r.accelPower) : 4.2;
+        r.speed += (targetSpeed - r.speed) * Math.min(1, accelRate * clampedDt);
+
+        // 推進位置
+        const prevX = r.x;
+        r.x += r.speed * simDt;
+        r.stridePhase += r.speed * clampedDt * 1.45;
+
+        // 揚起草皮/泥塵粒子
+        if (Math.random() < 0.35 * (r.speed / 16)) {
+          this.particles.push({
+            x: r.x - 1.2,
+            lane: r.lane + HKData.rand(-0.12, 0.12),
+            vx: -r.speed * 0.25 + HKData.rand(-1, 1),
+            vy: HKData.rand(-18, -5),
+            life: HKData.rand(0.25, 0.5),
+            maxLife: 0.5,
+            size: HKData.rand(2, 4.5),
+            color: this.race.venue.surface === 'dirt' ? '#b4834b' : '#2d6a3e'
+          });
+        }
+
+        // 檢查是否衝過終點
+        if (r.x >= dist && !r.finished) {
+          r.finished = true;
+          // 精確插值過終點時間
+          const overshoot = r.x - dist;
+          const frac = overshoot / Math.max(0.01, r.x - prevX);
+          r.finishTime = this.raceClockSec - frac * simDt;
+          this.finishOrder.push(r);
+        }
+      }
+
+      if (this.milestones.boxedWarnTimer > 0) {
+        this.milestones.boxedWarnTimer -= clampedDt;
+      }
+
+      // 更新即時排名
+      this._updateRankings();
+      this._updateCommentaryAndEvents();
+      this._updateParticles(clampedDt);
+
+      // 錄製重播影格
+      this._replaySampleAccum += clampedDt;
+      this._recordReplayFrame(false);
+
+      // 觀眾歡呼聲隨進度增強
+      const leadProgress = Math.min(1, this.getLeader().x / dist);
+      HKSound.setCrowdIntensity(leadProgress);
+
+      // 檢查終點影相慢動作觸發
+      const sorted = this.getSortedRunners();
+      if (this.phase === 'running' && sorted.length >= 2) {
+        const l1 = sorted[0];
+        const l2 = sorted[1];
+        const distLeft = dist - l1.x;
+        if (distLeft < 34 && distLeft > 0 && (l1.x - l2.x) < 2.6 && !l1.finished) {
+          this.phase = 'photo_slowmo';
+          this.isPhotoFinish = true;
+          if (!this.milestones.photo) {
+            this.milestones.photo = true;
+            const photoMsg = typeof HKCommentary !== 'undefined'
+              ? HKCommentary.SCRIPTS.photoFinish(l1.horse, l2.horse)
+              : HKData.COMMENTARY.photoFinish(l1.horse, l2.horse);
+            this.onCommentary(`📸 ${photoMsg}`, { priority: 3, excitement: 1.0 });
+          }
+        }
+      }
+
+      // 檢查是否全部馬匹完成 (或至少前5名完成且領先馬過終點後 2.2 秒)
+      if (this.finishOrder.length === this.runners.length) {
+        this._finalizeRace();
+      } else if (this.finishOrder.length >= 1) {
+        if (this.phase === 'photo_slowmo') this.phase = 'running';
+        const firstTime = this.finishOrder[0].finishTime;
+        if (this.raceClockSec - firstTime > 7.5) {
+          // 將尚未過終點的馬匹依距離補齊名次
+          const remainingRunners = this.runners.filter(r => !r.finished).sort((a, b) => b.x - a.x);
+          remainingRunners.forEach(r => {
+            r.finished = true;
+            r.finishTime = this.raceClockSec + (dist - r.x) / Math.max(10, r.speed);
+            this.finishOrder.push(r);
+          });
+          this._finalizeRace();
+        }
+      }
+    }
+
+    _openGates() {
+      this.phase = this.mode === 'jockey' ? 'gate_window' : 'running';
+      this.gateOpenTime = this.elapsedReal;
+      HKSound.playGateBell();
+      HKSound.startRaceAmbience(this.race.venue.surface === 'dirt');
+
+      // 所有 AI 馬匹依出閘能力彈出
+      for (const r of this.runners) {
+        if (r.isPlayer) {
+          if (this.playerGateQuality === 'early') {
+            r.speed = 6.2; // 搶閘微阻
+          } else {
+            r.speed = 7.6; // 等待玩家反應加速
+          }
+        } else {
+          const gateBurst = 7.4 + (r.horse.stats.gate - 60) * 0.085 + HKData.rand(-0.8, 1.1);
+          r.speed = Math.max(6.5, gateBurst);
+        }
+      }
+
+      if (this.mode === 'jockey' && !this.playerGatePressed) {
+        this.onGateEvent({ type: 'open', text: '🔔 閘門打開！立即按 [空白鍵] 出閘！' });
+      }
+
+      const outSorted = [...this.runners].sort((a, b) => b.speed - a.speed);
+      const gateMsg = typeof HKCommentary !== 'undefined'
+        ? HKCommentary.SCRIPTS.gateOpen(outSorted[0].horse, outSorted[1].horse)
+        : HKData.COMMENTARY.gateOpen(outSorted[0].horse);
+      this._emitCommentary(`🔔 ${gateMsg}`, { priority: 3, excitement: 0.45 });
+      this._recordReplayFrame(true);
+    }
+
+    _checkTraffic(runner) {
+      let drafting = false;
+      let boxed = false;
+      let blockerSpeed = 999;
+
+      for (const other of this.runners) {
+        if (other === runner || other.finished) continue;
+        const dx = other.x - runner.x;
+        const dl = Math.abs(other.lane - runner.lane);
+
+        // 前方 2.2m ~ 10.5m 內且同線附近 = 遮擋省力
+        if (dx > 2.2 && dx < 10.5 && dl < 0.65) {
+          drafting = true;
+        }
+        // 正前方 0.5m ~ 3.1m 內且跑道重疊 = 塞車受阻
+        if (dx > 0.5 && dx < 3.1 && dl < 0.48) {
+          boxed = true;
+          if (other.speed < blockerSpeed) blockerSpeed = other.speed;
+        }
+      }
+      return { drafting, boxed, blockerSpeed };
+    }
+
+    _updateAI(r, remaining, progress, inBend, dt, traffic) {
+      const style = r.horse.style;
+      const straightLen = this.race.venue.straightLength;
+      const stamPct = r.stamina / r.maxStamina;
+
+      // 1. 決定目標努力度 (Effort)
+      let targetEffort = style.midTarget;
+      if (progress < 0.28) {
+        targetEffort = style.earlyTarget;
+      } else if (remaining <= r.aiKickDist) {
+        // 最後直路衝刺階段
+        targetEffort = style.lateTarget;
+        // 聰明運用剩餘體力
+        if (stamPct > 0.35 && remaining < 300) {
+          targetEffort += 0.04;
+        }
+        // AI 直路打鞭
+        r.aiWhipTimer -= dt;
+        if (r.aiWhipTimer <= 0 && stamPct > 0.22 && remaining < straightLen) {
+          r.aiWhipTimer = HKData.rand(1.3, 2.5);
+          r.whipAnimTimer = 0.35;
+          r.whipBoostTimer = 0.75;
+          r.whipPower = 1.04 + (r.horse.jockey.whipSkill - 80) * 0.0025;
+          r.stamina = Math.max(0, r.stamina - 4.2);
+        }
+      }
+
+      // 2. 聰明選線 (慳位 vs 望空)
+      r.aiLaneTimer -= dt;
+      if (r.aiLaneTimer <= 0 || traffic.boxed) {
+        r.aiLaneTimer = HKData.rand(0.7, 1.5);
+        if (traffic.boxed) {
+          // 塞車時嘗試向外或向內找空位
+          const canGoOut = r.lane < NUM_LANES - 1.3;
+          const canGoIn = r.lane > 1.0;
+          if (remaining < straightLen + 100 && canGoOut) {
+            r.targetLane = Math.min(NUM_LANES - 0.9, r.lane + HKData.rand(1.1, 1.8));
+          } else if (canGoIn && Math.random() < 0.45) {
+            r.targetLane = Math.max(0.3, r.lane - HKData.rand(1.0, 1.4));
+          } else if (canGoOut) {
+            r.targetLane = Math.min(NUM_LANES - 0.9, r.lane + HKData.rand(1.0, 1.6));
+          }
+        } else if (remaining > straightLen) {
+          // 直路前盡量向內欄慳位
+          const desiredInner = style.id === 'front' ? HKData.rand(0.25, 1.1) : HKData.rand(0.4, 2.8);
+          r.targetLane = desiredInner;
+        } else if (remaining <= straightLen && (style.id === 'closer' || style.id === 'midfield')) {
+          // 後上馬入直路傾向移出中檔/外疊望空
+          if (r.lane < 1.8) {
+            r.targetLane = HKData.rand(2.5, 4.8);
+          }
+        }
+      }
+
+      // 平滑移線
+      const laneDiff = r.targetLane - r.lane;
+      r.lane += Math.sign(laneDiff) * Math.min(Math.abs(laneDiff), 1.85 * dt);
+
+      return targetEffort;
+    }
+
+    _spawnBoostParticles(runner, isPerfect) {
+      const count = isPerfect ? 10 : 5;
+      for (let i = 0; i < count; i++) {
+        this.particles.push({
+          x: runner.x - 1.0,
+          lane: runner.lane + HKData.rand(-0.22, 0.22),
+          vx: -runner.speed * 0.45 + HKData.rand(-3, 0),
+          vy: HKData.rand(-25, 5),
+          life: HKData.rand(0.3, 0.65),
+          maxLife: 0.65,
+          size: isPerfect ? HKData.rand(3, 6) : HKData.rand(2, 4),
+          color: isPerfect ? '#fbbf24' : '#38bdf8'
+        });
+      }
+    }
+
+    _updateParticles(dt) {
+      for (let i = this.particles.length - 1; i >= 0; i--) {
+        const p = this.particles[i];
+        p.life -= dt;
+        p.x += p.vx * dt;
+        p.vy += 45 * dt;
+        if (p.life <= 0) this.particles.splice(i, 1);
+      }
+    }
+
+    _updateRankings() {
+      const sorted = this.getSortedRunners();
+      sorted.forEach((r, idx) => {
+        r.rank = idx + 1;
+      });
+    }
+
+    getSortedRunners() {
+      return [...this.runners].sort((a, b) => {
+        if (a.finished && b.finished) return a.finishTime - b.finishTime;
+        if (a.finished) return -1;
+        if (b.finished) return 1;
+        return b.x - a.x;
+      });
+    }
+
+    getLeader() {
+      return this.getSortedRunners()[0];
+    }
+
+    _getHighlightRunner(sorted) {
+      if (this.mode === 'jockey') return this.getPlayerRunner();
+      // 公眾下注模式：優先點名排名最高的玩家投注馬
+      return sorted.find(r => r.isBacked) || null;
+    }
+
+    _updateCommentaryAndEvents() {
+      const sorted = this.getSortedRunners();
+      const l1 = sorted[0];
+      const l2 = sorted[1];
+      const l3 = sorted[2];
+      const dist = this.race.distance;
+      const remaining = dist - l1.x;
+      const straightLen = this.race.venue.straightLength;
+      const highlight = this._getHighlightRunner(sorted);
+      const hasScripts = typeof HKCommentary !== 'undefined';
+
+      if (!this.milestones.early && l1.x > dist * 0.22) {
+        this.milestones.early = true;
+        const msg = hasScripts
+          ? HKCommentary.SCRIPTS.midCall(sorted, remaining, highlight)
+          : HKData.COMMENTARY.earlyPack(l1.horse, l2.horse);
+        this._emitCommentary(msg, { priority: 1, excitement: 0.35 });
+      } else if (!this.milestones.halfway && l1.x > dist * 0.50) {
+        this.milestones.halfway = true;
+        const msg = hasScripts
+          ? HKCommentary.SCRIPTS.midCall(sorted, remaining, highlight)
+          : HKData.COMMENTARY.halfway(l1.horse, Math.round(remaining / 50) * 50);
+        this._emitCommentary(msg, { priority: 2, excitement: 0.5 });
+      } else if (!this.milestones.bend && dist > 1000 && remaining < straightLen + 260) {
+        this.milestones.bend = true;
+        const msg = hasScripts
+          ? HKCommentary.SCRIPTS.bendCall(l1.horse, l2.horse)
+          : HKData.COMMENTARY.turnBend(l1.horse, l2.horse);
+        this._emitCommentary(`🌀 ${msg}`, { priority: 2, excitement: 0.65 });
+      } else if (!this.milestones.straight && remaining < straightLen) {
+        this.milestones.straight = true;
+        const msg = hasScripts
+          ? HKCommentary.SCRIPTS.homeStraight(l1.horse, l2.horse, l3 ? l3.horse : null, highlight)
+          : HKData.COMMENTARY.homeStraight(l1.horse);
+        this._emitCommentary(`🔥 ${msg}`, { priority: 3, excitement: 0.82 });
+      } else if (!this.milestones.final200 && remaining < 210) {
+        this.milestones.final200 = true;
+        const msg = hasScripts
+          ? HKCommentary.SCRIPTS.final200(sorted, highlight)
+          : HKData.COMMENTARY.final200(l1.horse, l2.horse);
+        this._emitCommentary(`💥 ${msg}`, { priority: 3, excitement: 0.96 });
+      }
+    }
+
+    _finalizeRace() {
+      if (this.phase === 'finished') return;
+      this.phase = 'finished';
+      HKSound.stopRaceAmbience();
+
+      this.finishOrder.sort((a, b) => a.finishTime - b.finishTime);
+      const winner = this.finishOrder[0];
+      const second = this.finishOrder[1];
+
+      // 計算與冠軍馬位差距
+      const results = this.finishOrder.map((r, idx) => {
+        const dt = r.finishTime - winner.finishTime;
+        const lengthsBehind = (dt * winner.speed) / HORSE_LENGTH_M;
+        return {
+          rank: idx + 1,
+          horse: r.horse,
+          isPlayer: r.isPlayer,
+          isBacked: r.isBacked,
+          finishTime: r.finishTime,
+          timeStr: formatRaceTime(r.finishTime),
+          lengthsBehind,
+          marginStr: idx === 0 ? '-' : HKData.formatMargin(lengthsBehind)
+        };
+      });
+
+      const marginWin = results[1] ? results[1].marginStr : '大勝';
+      if (results[1] && results[1].lengthsBehind <= 0.35) {
+        this.isPhotoFinish = true;
+      }
+
+      const winMsg = typeof HKCommentary !== 'undefined'
+        ? HKCommentary.SCRIPTS.winnerCall(winner.horse, marginWin, winner.isPlayer)
+        : HKData.COMMENTARY.winner(winner.horse, marginWin);
+      this._emitCommentary(`🏆 ${winMsg}`, { priority: 3, excitement: 0.92 });
+      this._recordReplayFrame(true);
+
+      // 計算騎師綜合表現評分 (僅騎師模式)
+      let jockeyReport = null;
+      if (this.mode === 'jockey') {
+        const playerRes = results.find(r => r.isPlayer);
+        const rank = playerRes ? playerRes.rank : results.length;
+        // 獎金分成 (香港騎師慣例：頭馬 10% 獎金，亞軍/季軍 5%)
+        let sharePct = 0;
+        if (rank === 1) sharePct = 0.05;
+        else if (rank === 2) sharePct = 0.022;
+        else if (rank === 3) sharePct = 0.011;
+        else if (rank === 4) sharePct = 0.005;
+        // 加上策騎費 $2,200
+        const ridingFee = 2200;
+        const prizeShare = Math.round(this.race.prize * sharePct * 0.12); // 遊戲內經濟縮放
+        const totalEarn = ridingFee + prizeShare;
+
+        let score = 60;
+        if (rank === 1) score += 26;
+        else if (rank <= 3) score += 15;
+        else if (rank <= 5) score += 6;
+        if (this.playerGateQuality === 'perfect') score += 8;
+        score += Math.min(10, this.jockeyStats.perfectWhips * 2.5);
+        score += Math.min(6, this.jockeyStats.draftSeconds * 0.8);
+        score -= Math.min(12, this.jockeyStats.boxedSeconds * 3);
+        score = Math.max(35, Math.min(100, Math.round(score)));
+
+        const grade = score >= 90 ? 'S' : score >= 78 ? 'A' : score >= 65 ? 'B' : 'C';
+        jockeyReport = {
+          rank,
+          grade,
+          score,
+          ridingFee,
+          prizeShare,
+          totalEarn,
+          stats: { ...this.jockeyStats }
+        };
+      }
+
+      this.onFinish({
+        results,
+        isPhotoFinish: this.isPhotoFinish,
+        jockeyReport,
+        replayData: {
+          race: this.race,
+          mode: this.mode,
+          playerHorseNum: this.playerHorseNum,
+          betHorseNums: Array.from(this.betHorseNums),
+          frames: this.replayFrames,
+          events: this.replayEvents,
+          winnerTime: winner.finishTime
+        }
+      });
+    }
+  }
+
+  function formatRaceTime(sec) {
+    const mins = Math.floor(sec / 60);
+    const rem = sec - mins * 60;
+    return `${mins}:${rem < 10 ? '0' : ''}${rem.toFixed(2)}`;
+  }
+
+  return {
+    RaceEngine,
+    NUM_LANES,
+    formatRaceTime
+  };
+})();
