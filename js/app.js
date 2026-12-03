@@ -48,8 +48,12 @@
   const state = {
     profile: loadProfile(),
     mode: 'betting', // 'betting' | 'jockey'
-    venueId: 'st_turf',
-    race: null,
+    meetingTemplateId: 'hkir',
+    meeting: null,
+    currentRaceIdx: 0,     // 本日下一場即將開跑的場次索引 (0..7)
+    viewingRaceIdx: 0,     // 目前於大堂檢視的場次索引 (可預覽未來場次選過關)
+    scheduleExpanded: false,
+    race: null,            // 目前顯示中的場次 (等同 meeting.races[viewingRaceIdx])
     inspectedHorseNum: 1,
     jockeyMountNum: 1,
     jockeyViewMode: 'fpv', // 'fpv' (騎師第一人稱視角) | 'side' (橫向電視視角)
@@ -58,7 +62,11 @@
     betType: 'WIN',
     betPicks: [],
     betStake: 100,
-    tickets: [], // { id, type, picks, stake, estOdds }
+    tickets: [],           // 本場單場注單 { id, raceNumber, type, picks, stake, estOdds }
+    // 混合過關 (All-Up) 狀態
+    allUpPool: 'WIN',      // 本關彩池 'WIN' | 'PLACE'
+    allUpDraftLegs: [],    // 正在組裝的過關關次 [{ raceNumber, raceName, distance, pool, horseNumber, horseName, estOdds }]
+    allUpTickets: [],      // 本日已確認的過關注單 (跨場追蹤至完賽)
     // 進行中引擎
     engine: null,
     renderer: null,
@@ -87,9 +95,14 @@
     initVoiceSystem();
     bindEvents();
     syncViewModeUI();
-    startNewRace(state.profile.raceNumber, state.venueId);
+    startNewMeeting(state.meetingTemplateId);
     updateTopbar();
     startOddsTicker();
+  }
+
+  function getCurrentRace() {
+    if (!state.meeting) return null;
+    return state.meeting.races[state.currentRaceIdx] || state.meeting.races[0];
   }
 
   // 初始化廣東話語音旁述系統與語音選單
@@ -219,19 +232,40 @@
     return null;
   }
 
-  function startNewRace(raceNum, venueId) {
+  // 展開全新香港賽馬會賽馬日 (8 場完整真實賽程)
+  function startNewMeeting(templateId = 'hkir') {
     if (typeof HKCommentary !== 'undefined') HKCommentary.stop();
     closeReplayModal();
-    // 若有未開跑的退票處理 (換場時退回已扣注額)
-    refundAllTickets();
-    state.race = HKData.generateRace(raceNum, venueId);
-    state.inspectedHorseNum = state.race.horses[0].number;
-    // 騎師模式預設推薦一匹有競爭力的座騎 (或 1 號)
-    state.jockeyMountNum = state.race.tipsterPicks[1] || 1;
-    state.betPicks = [];
+    refundAllTickets(true); // 退還未開跑之單場注單及尚未開跑的過關單
+
+    state.meetingTemplateId = templateId;
+    const sel = $('select-meeting');
+    if (sel) sel.value = templateId;
+
+    state.meeting = HKData.generateRaceMeeting(templateId, state.profile.raceNumber || 1);
+    state.currentRaceIdx = 0;
+    state.viewingRaceIdx = 0;
+    state.allUpDraftLegs = [];
+    state.allUpTickets = [];
     state.tickets = [];
 
-    showView('lobby');
+    viewRaceByIndex(0, true);
+  }
+
+  // 切換大堂檢視的場次 (支援預覽未來場次以組裝「過關」關次)
+  function viewRaceByIndex(idx, showLobby = false) {
+    if (!state.meeting) return;
+    const clamped = Math.max(0, Math.min(state.meeting.races.length - 1, idx));
+    state.viewingRaceIdx = clamped;
+    state.race = state.meeting.races[clamped];
+    state.inspectedHorseNum = state.race.horses[0].number;
+    if (clamped === state.currentRaceIdx) {
+      state.jockeyMountNum = state.race.tipsterPicks[1] || 1;
+    }
+    state.betPicks = [];
+
+    if (showLobby) showView('lobby');
+    renderMeetingSchedule();
     renderRaceBanner();
     renderRaceCard();
     renderInspector(state.inspectedHorseNum);
@@ -239,11 +273,46 @@
     renderJockeyPanel();
   }
 
-  function refundAllTickets() {
-    if (state.tickets.length > 0 && state.race && state.race.status === 'open') {
-      const refund = state.tickets.reduce((s, t) => s + t.stake, 0);
-      state.profile.balance += refund;
+  // 進入本日下一場賽事 (若 8 場已全部跑完則展開下一賽馬日)
+  function advanceToNextRace() {
+    if (!state.meeting) {
+      startNewMeeting(state.meetingTemplateId);
+      return;
+    }
+    if (state.currentRaceIdx + 1 < state.meeting.races.length) {
+      state.currentRaceIdx++;
       state.tickets = [];
+      // 清除草稿中已過期的場次
+      const curRNum = getCurrentRace().raceNumber;
+      state.allUpDraftLegs = state.allUpDraftLegs.filter(l => l.raceNumber >= curRNum);
+      viewRaceByIndex(state.currentRaceIdx, true);
+    } else {
+      // 全日 8 場完賽，輪換下一個經典賽馬日
+      const templates = HKData.MEETING_TEMPLATES;
+      const curIdx = templates.findIndex(t => t.id === state.meetingTemplateId);
+      const nextTpl = templates[(curIdx + 1) % templates.length];
+      startNewMeeting(nextTpl.id);
+    }
+  }
+
+  function refundAllTickets(includeUnstartedAllUp = false) {
+    let refund = 0;
+    const curRace = getCurrentRace();
+    if (state.tickets.length > 0 && curRace && curRace.status === 'open') {
+      refund += state.tickets.reduce((s, t) => s + t.stake, 0);
+      state.tickets = [];
+    }
+    if (includeUnstartedAllUp && state.allUpTickets.length > 0) {
+      // 只退回「所有關次都尚未開跑」的過關單
+      state.allUpTickets.forEach(t => {
+        if (t.status === 'active' && t.legs.every(l => l.status === 'pending')) {
+          refund += t.stake;
+        }
+      });
+      state.allUpTickets = [];
+    }
+    if (refund > 0) {
+      state.profile.balance += refund;
       saveProfile();
       updateTopbar();
     }
@@ -269,16 +338,18 @@
   function updateMobileStickyBar() {
     const scrollBtn = $('btn-mobile-scroll-panel');
     const startBtn = $('btn-mobile-start-race');
-    if (!scrollBtn || !startBtn || !state.race) return;
+    const curRace = getCurrentRace();
+    if (!scrollBtn || !startBtn || !curRace) return;
 
     if (state.mode === 'betting') {
-      const cnt = state.tickets.length;
-      scrollBtn.textContent = cnt > 0 ? `🎫 投注單 (${cnt}注)` : '🎫 前往投注';
-      startBtn.textContent = cnt > 0 ? `🏁 開跑 (${cnt}注)` : '🏁 開始觀賽';
+      const activeAllUp = state.allUpTickets.filter(t => t.status === 'active').length;
+      const cnt = state.tickets.length + activeAllUp;
+      scrollBtn.textContent = cnt > 0 ? `🎫 投注/過關 (${cnt})` : '🎫 前往投注';
+      startBtn.textContent = `🏁 第${curRace.raceNumber}場開跑`;
     } else {
-      const h = state.race.horses.find(x => x.number === state.jockeyMountNum) || state.race.horses[0];
+      const h = curRace.horses.find(x => x.number === state.jockeyMountNum) || curRace.horses[0];
       scrollBtn.textContent = '👁️ 視角/操控';
-      startBtn.textContent = h ? `🏇 騎 ${h.number}號 上陣！` : '🏇 策騎上陣！';
+      startBtn.textContent = h ? `🏇 第${curRace.raceNumber}場 騎${h.number}號` : '🏇 策騎上陣！';
     }
   }
 
@@ -296,6 +367,111 @@
     updateMobileStickyBar();
   }
 
+  // ==================== 本日賽程表渲染 ====================
+  function renderMeetingSchedule() {
+    if (!state.meeting) return;
+    const m = state.meeting;
+    $('schedule-venue-tag').textContent = m.venueLabel;
+    $('schedule-meeting-name').textContent = `📅 本日賽程表：${m.name}（共 ${m.races.length} 場）`;
+    const goingText = m.templateId === 'happyvalley'
+      ? `跑馬地草地：${m.sharedGoings.turf.name}`
+      : `沙田草地：${m.sharedGoings.turf.name} ｜ 全天候泥地：${m.sharedGoings.dirt.name}`;
+    $('schedule-going-summary').textContent = goingText;
+
+    // 計算每個場次有幾條過關草稿／進行中過關
+    const allUpRaceSet = new Set();
+    state.allUpDraftLegs.forEach(l => allUpRaceSet.add(l.raceNumber));
+    state.allUpTickets.filter(t => t.status === 'active').forEach(t => {
+      t.legs.filter(l => l.status === 'pending').forEach(l => allUpRaceSet.add(l.raceNumber));
+    });
+
+    // 1. 互動場次卡片列
+    const strip = $('schedule-strip');
+    strip.innerHTML = m.races.map((r, idx) => {
+      const isCur = idx === state.currentRaceIdx && r.status === 'open';
+      const isView = idx === state.viewingRaceIdx;
+      const isDone = r.status === 'finished';
+      const clsStyle = r.classTag === 'G1' ? 'is-g1' : (['G2', 'G3', 'L'].includes(r.classTag) ? 'is-group' : '');
+      const statusHtml = isDone
+        ? `<span class="sched-status done">🏆 勝 #${r.results[0].horse.number} ${r.results[0].horse.name}</span>`
+        : isCur
+          ? `<span class="sched-status now">🔴 本場開跑</span>`
+          : `<span class="sched-status">⏳ 預覽 / 選過關</span>`;
+      const allUpDot = allUpRaceSet.has(r.raceNumber) ? `<span class="sched-allup-dot">過關</span>` : '';
+
+      return `
+        <button type="button" class="sched-item ${isCur ? 'is-current' : ''} ${isView ? 'is-viewing' : ''} ${isDone ? 'is-finished' : ''}" data-sched-idx="${idx}">
+          ${allUpDot}
+          <div class="sched-top">
+            <span class="sched-rnum">第${r.raceNumber}場</span>
+            <span class="sched-time">${r.postTime}</span>
+            <span class="sched-cls ${clsStyle}">${r.classTag}</span>
+          </div>
+          <div class="sched-name" title="${r.name}">${r.name}</div>
+          <div class="sched-meta">${r.venue.shortName} ${r.distance}米</div>
+          ${statusHtml}
+        </button>
+      `;
+    }).join('');
+
+    strip.querySelectorAll('[data-sched-idx]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        HKSound.playClick();
+        viewRaceByIndex(Number(btn.dataset.schedIdx), false);
+      });
+    });
+
+    // 2. 可展開全日詳細表
+    const tbody = $('schedule-full-tbody');
+    tbody.innerHTML = m.races.map((r, idx) => {
+      const isView = idx === state.viewingRaceIdx;
+      const isCur = idx === state.currentRaceIdx && r.status === 'open';
+      const statusTxt = r.status === 'finished'
+        ? `🏆 ${r.results[0].horse.number}號 ${r.results[0].horse.name} (${r.results[0].timeStr})`
+        : isCur ? '🔴 本場準備開跑' : '⏳ 稍後開跑（可預先買過關）';
+      return `
+        <tr class="${isView ? 'is-viewing' : ''}" data-sched-row="${idx}">
+          <td><strong>第 ${r.raceNumber} 場</strong></td>
+          <td style="font-family:monospace">${r.postTime}</td>
+          <td><strong>${r.name}</strong></td>
+          <td>${r.raceClass}</td>
+          <td>${r.venue.shortName}</td>
+          <td><strong>${r.distance}米</strong>${r.venue.id === 'st_turf' && r.distance === 1000 ? ' (直路)' : ''}</td>
+          <td style="color:${r.going.color}">${r.going.name}</td>
+          <td style="font-family:monospace">${fmtMoney(r.prize)}</td>
+          <td>${statusTxt}</td>
+        </tr>
+      `;
+    }).join('');
+
+    tbody.querySelectorAll('[data-sched-row]').forEach(tr => {
+      tr.addEventListener('click', () => {
+        HKSound.playClick();
+        viewRaceByIndex(Number(tr.dataset.schedRow), false);
+      });
+    });
+
+    // 3. 預覽未來/過往場次橫幅提示
+    const previewBanner = $('preview-race-banner');
+    const curRace = getCurrentRace();
+    if (state.viewingRaceIdx !== state.currentRaceIdx && curRace) {
+      previewBanner.classList.remove('hidden');
+      const viewR = state.race;
+      $('preview-banner-text').textContent = viewR.status === 'finished'
+        ? `📜 你正檢視已完賽的第 ${viewR.raceNumber} 場「${viewR.name}」`
+        : `👀 你正預覽第 ${viewR.raceNumber} 場「${viewR.name} (${viewR.distance}米)」排位表（可直接點「🔥 過關」加入關次！）`;
+      $('btn-back-current-race').textContent = `↩️ 返回本場 (第 ${curRace.raceNumber} 場)`;
+    } else {
+      previewBanner.classList.add('hidden');
+    }
+
+    // 更新開跑按鈕文案，清楚顯示即將開跑的場次
+    if (curRace) {
+      $('btn-start-bet-race').textContent = `🏁 截止投注・開始第 ${curRace.raceNumber} 場「${curRace.name}」`;
+      $('btn-start-jockey-race').textContent = `🏇 策騎上陣！開始第 ${curRace.raceNumber} 場「${curRace.name}」`;
+    }
+  }
+
   // ==================== 賽前大堂渲染 ====================
   function renderRaceBanner() {
     const r = state.race;
@@ -304,7 +480,7 @@
     $('banner-title').textContent = r.name;
     $('banner-time').textContent = `開跑時間 ${r.postTime}`;
     $('banner-venue').textContent = r.venue.name;
-    $('banner-distance').textContent = `${r.distance}米`;
+    $('banner-distance').textContent = `${r.distance}米${r.venue.id === 'st_turf' && r.distance === 1000 ? ' (直路賽)' : ''}`;
     $('banner-going').textContent = r.going.name;
     $('banner-going').style.color = r.going.color;
     $('banner-prize').textContent = fmtMoney(r.prize);
@@ -316,9 +492,15 @@
     tbody.innerHTML = '';
 
     for (const h of state.race.horses) {
-      const isSelected = state.mode === 'jockey'
-        ? h.number === state.jockeyMountNum
-        : state.betPicks.includes(h.number);
+      let isSelected = false;
+      if (state.mode === 'jockey') {
+        isSelected = h.number === state.jockeyMountNum;
+      } else if (state.betType === 'ALLUP') {
+        const leg = state.allUpDraftLegs.find(l => l.raceNumber === state.race.raceNumber);
+        isSelected = Boolean(leg && leg.horseNumber === h.number);
+      } else {
+        isSelected = state.betPicks.includes(h.number);
+      }
 
       const tr = document.createElement('tr');
       if (h.number === state.inspectedHorseNum) tr.classList.add('selected-row');
@@ -327,8 +509,10 @@
       const trendIcon = h.oddsTrend === -1 ? '↘' : h.oddsTrend === 1 ? '↗' : '';
 
       const actLabel = state.mode === 'jockey'
-        ? (h.number === state.jockeyMountNum ? '✓ 已選座騎' : '策騎此駒')
-        : (state.betPicks.includes(h.number) ? '✓ 已選' : '+ 選號');
+        ? (isSelected ? '✓ 座騎' : '策騎')
+        : state.betType === 'ALLUP'
+          ? (isSelected ? '✓ 已入關' : '+ 入關')
+          : (isSelected ? '✓ 已選' : '+ 選號');
 
       tr.innerHTML = `
         <td><span class="horse-num-box">${h.number}</span></td>
@@ -377,6 +561,10 @@
         HKSound.playClick();
         state.inspectedHorseNum = h.number;
         if (state.mode === 'jockey') {
+          if (state.viewingRaceIdx !== state.currentRaceIdx) {
+            viewRaceByIndex(state.currentRaceIdx, false);
+            return;
+          }
           state.jockeyMountNum = h.number;
           renderJockeyPanel();
         } else {
@@ -424,24 +612,93 @@
     $('insp-style-desc').textContent = h.style.desc;
   }
 
-  // ==================== 公眾下注面板 ====================
+  // ==================== 公眾下注面板 (含單場彩池 + 混合過關) ====================
   function renderBettingPanel() {
     const typeInfo = HKBetting.BET_TYPES[state.betType];
+    const isAllUp = state.betType === 'ALLUP';
+    const curRace = getCurrentRace();
+    const isViewingCurrent = state.viewingRaceIdx === state.currentRaceIdx;
+
     $('bet-type-desc').textContent = typeInfo.desc;
-    $('bet-pick-counter').textContent = `已選 ${state.betPicks.length} / ${typeInfo.pickCount}`;
+    $('allup-builder').classList.toggle('hidden', !isAllUp);
+    $('btn-add-ticket').textContent = isAllUp ? '🔥 確認加入過關單' : '➕ 加入投注單';
 
     document.querySelectorAll('.bet-tab').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.type === state.betType);
     });
 
+    if (isAllUp) {
+      $('bet-pick-title').textContent = `點選第 ${state.race.raceNumber} 場 (${state.allUpPool === 'PLACE' ? '位置' : '獨贏'}) 馬號入關`;
+      $('bet-pick-counter').textContent = `已組 ${state.allUpDraftLegs.length} 關 (需 2–4 關)`;
+      $('allup-cur-rnum').textContent = state.race.raceNumber;
+      $('btn-allup-pool-win').classList.toggle('active', state.allUpPool === 'WIN');
+      $('btn-allup-pool-place').classList.toggle('active', state.allUpPool === 'PLACE');
+
+      const legCount = state.allUpDraftLegs.length;
+      $('allup-formula-badge').textContent = legCount >= 2 ? `${legCount}串1 (${legCount}x1)` : `已選 ${legCount} / 2+ 關`;
+
+      // 快速切換尚未開跑的場次按鈕 (R1..R8)
+      const pillsEl = $('allup-race-pills');
+      pillsEl.innerHTML = state.meeting.races.map((r, idx) => {
+        if (r.status !== 'open') return '';
+        const hasLeg = state.allUpDraftLegs.some(l => l.raceNumber === r.raceNumber);
+        const isActive = idx === state.viewingRaceIdx;
+        return `<button type="button" class="allup-rpill ${isActive ? 'active' : ''} ${hasLeg ? 'has-leg' : ''}" data-ap-idx="${idx}">R${r.raceNumber} ${r.distance}m${hasLeg ? ' ✓' : ''}</button>`;
+      }).join('');
+      pillsEl.querySelectorAll('[data-ap-idx]').forEach(b => {
+        b.addEventListener('click', () => {
+          HKSound.playClick();
+          viewRaceByIndex(Number(b.dataset.apIdx), false);
+        });
+      });
+
+      // 已選過關關次列表
+      const draftList = $('allup-draft-list');
+      if (state.allUpDraftLegs.length === 0) {
+        draftList.innerHTML = `<div class="empty-tip" style="padding:8px">先選今場馬號，再按上方 R2 / R4 等按鈕選下一關（支援 2串1 至 4串1 混合過關）</div>`;
+      } else {
+        draftList.innerHTML = state.allUpDraftLegs.map(leg => {
+          const poolTxt = leg.pool === 'PLACE' ? '位置' : '獨贏';
+          return `
+            <div class="allup-leg-row">
+              <span><strong>R${leg.raceNumber}</strong> [${poolTxt}] ${leg.horseNumber}號${leg.horseName} <strong style="color:#fbbf24">${HKData.formatOddsStr(leg.estOdds)}x</strong></span>
+              <button type="button" class="ticket-del" data-rm-leg="${leg.raceNumber}" title="移除此關">✕</button>
+            </div>
+          `;
+        }).join('');
+        draftList.querySelectorAll('[data-rm-leg]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const rNum = Number(btn.dataset.rmLeg);
+            state.allUpDraftLegs = state.allUpDraftLegs.filter(l => l.raceNumber !== rNum);
+            renderBettingPanel();
+            renderMeetingSchedule();
+            renderRaceCard();
+            HKSound.playClick();
+          });
+        });
+      }
+    } else {
+      $('bet-pick-title').textContent = isViewingCurrent
+        ? `選擇第 ${state.race.raceNumber} 場心水馬號`
+        : `預覽第 ${state.race.raceNumber} 場（單場投注只限本場 R${curRace.raceNumber}）`;
+      $('bet-pick-counter').textContent = `已選 ${state.betPicks.length} / ${typeInfo.pickCount}`;
+    }
+
     // 選號格子
     const grid = $('bet-number-grid');
     grid.innerHTML = '';
+    const activeAllUpLeg = isAllUp
+      ? state.allUpDraftLegs.find(l => l.raceNumber === state.race.raceNumber)
+      : null;
+
     for (const h of state.race.horses) {
+      const picked = isAllUp
+        ? Boolean(activeAllUpLeg && activeAllUpLeg.horseNumber === h.number)
+        : state.betPicks.includes(h.number);
       const btn = document.createElement('button');
-      btn.className = 'num-pick-btn' + (state.betPicks.includes(h.number) ? ' picked' : '');
+      btn.className = 'num-pick-btn' + (picked ? ' picked' : '');
       btn.textContent = h.number;
-      btn.title = `${h.number}號 ${h.name} (獨贏 ${HKData.formatOddsStr(h.winOdds)}倍)`;
+      btn.title = `${h.number}號 ${h.name} (獨贏 ${HKData.formatOddsStr(h.winOdds)}倍 / 位置 ${HKData.formatOddsStr(h.placeOdds)}倍)`;
       btn.addEventListener('click', () => {
         HKSound.playClick();
         toggleBetPick(h.number);
@@ -452,33 +709,37 @@
       grid.appendChild(btn);
     }
 
-    // 估算賠率與預計回報
-    const estOdds = HKBetting.estimateOdds(state.race, state.betType, state.betPicks);
-    $('bet-est-odds').textContent = estOdds > 0 ? `${HKData.formatOddsStr(estOdds)} 倍` : '-';
+    // 估算賠率與預計回報 (單場 vs 過關複利相乘!)
     const stake = Math.max(0, Number($('bet-stake-input').value) || 0);
+    let estOdds = 0;
+    if (isAllUp) {
+      estOdds = HKBetting.estimateAllUpMultiplier(state.meeting, state.allUpDraftLegs);
+    } else {
+      estOdds = HKBetting.estimateOdds(state.race, state.betType, state.betPicks);
+    }
+    $('bet-est-odds').textContent = estOdds > 0 ? `${HKData.formatOddsStr(estOdds)} 倍` : '-';
     $('bet-est-return').textContent = estOdds > 0 ? fmtMoney(estOdds * stake) : '$0';
 
-    // 注單列表
+    // 1. 本場單場注單列表
     const list = $('ticket-list');
     $('ticket-count').textContent = state.tickets.length;
     const totalStake = state.tickets.reduce((s, t) => s + t.stake, 0);
     $('ticket-total-stake').textContent = fmtMoney(totalStake);
-    updateMobileStickyBar();
 
     if (state.tickets.length === 0) {
-      list.innerHTML = `<div class="empty-tip">尚未加入任何注單（選號後按「加入投注單」，或直接免費觀賽）</div>`;
+      list.innerHTML = `<div class="empty-tip">本場（第 ${curRace.raceNumber} 場）尚未加入單場注單</div>`;
     } else {
       list.innerHTML = state.tickets.map(t => {
         const info = HKBetting.BET_TYPES[t.type];
         const names = t.picks.map(n => {
-          const hh = state.race.horses.find(x => x.number === n);
+          const hh = curRace.horses.find(x => x.number === n);
           return `${n}號${hh ? hh.name : ''}`;
         }).join(' + ');
         return `
           <div class="ticket-item">
             <div class="ticket-item-meta">
               <div><span class="ticket-type-tag">${info.name}</span><strong>${names}</strong></div>
-              <div class="ticket-sub">注額 ${fmtMoney(t.stake)} ｜ 參考賠率 ${HKData.formatOddsStr(t.estOdds)}倍</div>
+              <div class="ticket-sub">第${t.raceNumber}場 ｜ 注額 ${fmtMoney(t.stake)} ｜ 參考 ${HKData.formatOddsStr(t.estOdds)}倍</div>
             </div>
             <button class="ticket-del" data-del-id="${t.id}" title="取消此注單並退回注額">✕</button>
           </div>
@@ -500,9 +761,102 @@
         });
       });
     }
+
+    // 2. 本日跨場過關注單列表
+    const allUpSection = $('active-allup-section');
+    const allUpList = $('active-allup-list');
+    $('allup-active-count').textContent = state.allUpTickets.length;
+    allUpSection.classList.toggle('hidden', state.allUpTickets.length === 0);
+
+    if (state.allUpTickets.length > 0) {
+      allUpList.innerHTML = state.allUpTickets.map(t => {
+        const statusBadge = t.status === 'won'
+          ? `<strong style="color:#4ade80">🏆 全過關 +${fmtMoney(t.payout)}</strong>`
+          : t.status === 'lost'
+            ? `<strong style="color:#f87171">❌ 已斷纜</strong>`
+            : `<strong style="color:#fbbf24">🔥 進行中 (${t.accumulatedMult > 1 ? `已累積 ${t.accumulatedMult.toFixed(1)}x` : `預計 ${HKData.formatOddsStr(t.estMult)}x`})</strong>`;
+        const canCancel = t.status === 'active' && t.legs.every(l => l.status === 'pending');
+        const legsHtml = t.legs.map(l => {
+          const icon = l.status === 'won' ? '✅' : l.status === 'lost' ? '❌' : '⏳';
+          const pTxt = l.pool === 'PLACE' ? '位' : '贏';
+          return `<span class="allup-leg-chip ${l.status}">${icon} R${l.raceNumber}[${pTxt}]#${l.horseNumber}${l.horseName}</span>`;
+        }).join('');
+        return `
+          <div class="ticket-item" style="border-left-color:${t.status === 'won' ? '#10b981' : t.status === 'lost' ? '#ef4444' : '#f59e0b'}">
+            <div class="ticket-item-meta" style="flex:1">
+              <div><span class="ticket-type-tag">${t.legs.length}串1 過關</span> ${statusBadge}</div>
+              <div>${legsHtml}</div>
+              <div class="ticket-sub">注額 ${fmtMoney(t.stake)}</div>
+            </div>
+            ${canCancel ? `<button class="ticket-del" data-del-allup="${t.id}" title="退票並退回注額">✕</button>` : ''}
+          </div>
+        `;
+      }).join('');
+
+      allUpList.querySelectorAll('[data-del-allup]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const id = btn.dataset.delAllup;
+          const idx = state.allUpTickets.findIndex(x => x.id === id);
+          if (idx >= 0 && state.allUpTickets[idx].legs.every(l => l.status === 'pending')) {
+            state.profile.balance += state.allUpTickets[idx].stake;
+            state.allUpTickets.splice(idx, 1);
+            saveProfile();
+            updateTopbar();
+            renderBettingPanel();
+            renderMeetingSchedule();
+            HKSound.playClick();
+          }
+        });
+      });
+    }
+
+    updateMobileStickyBar();
   }
 
   function toggleBetPick(num) {
+    if (state.race.status !== 'open') {
+      alert('此場賽事已經完賽，請選擇尚未開跑的場次！');
+      return;
+    }
+
+    // 過關模式：每個開放場次可選 1 匹馬（獨贏或位置），共 2-4 關
+    if (state.betType === 'ALLUP') {
+      const h = state.race.horses.find(x => x.number === num);
+      if (!h) return;
+      const existingIdx = state.allUpDraftLegs.findIndex(l => l.raceNumber === state.race.raceNumber);
+      if (existingIdx >= 0 && state.allUpDraftLegs[existingIdx].horseNumber === num && state.allUpDraftLegs[existingIdx].pool === state.allUpPool) {
+        // 再次點擊同一馬即取消此關
+        state.allUpDraftLegs.splice(existingIdx, 1);
+      } else {
+        if (existingIdx < 0 && state.allUpDraftLegs.length >= 4) {
+          alert('單張過關注單最多支援 4 關（4串1）！請先移除一關再加新場次。');
+          return;
+        }
+        const legObj = {
+          raceNumber: state.race.raceNumber,
+          raceName: state.race.name,
+          distance: state.race.distance,
+          pool: state.allUpPool,
+          horseNumber: h.number,
+          horseName: h.name,
+          estOdds: state.allUpPool === 'PLACE' ? h.placeOdds : h.winOdds
+        };
+        if (existingIdx >= 0) state.allUpDraftLegs[existingIdx] = legObj;
+        else state.allUpDraftLegs.push(legObj);
+        state.allUpDraftLegs.sort((a, b) => a.raceNumber - b.raceNumber);
+      }
+      renderBettingPanel();
+      renderMeetingSchedule();
+      return;
+    }
+
+    // 單場彩池：若正在預覽未來場次，自動提示切回本場
+    if (state.viewingRaceIdx !== state.currentRaceIdx) {
+      alert(`單場彩池僅限投注本場（第 ${getCurrentRace().raceNumber} 場）！如需跨場投注未來場次，請點選「🔥 過關」。`);
+      viewRaceByIndex(state.currentRaceIdx, false);
+      return;
+    }
+
     const maxPicks = HKBetting.BET_TYPES[state.betType].pickCount;
     const idx = state.betPicks.indexOf(num);
     if (idx >= 0) {
@@ -513,7 +867,6 @@
       } else if (state.betPicks.length < maxPicks) {
         state.betPicks.push(num);
       } else {
-        // 替換最舊一個選擇，操作更流暢
         state.betPicks.shift();
         state.betPicks.push(num);
       }
@@ -522,11 +875,6 @@
   }
 
   function addTicket() {
-    const info = HKBetting.BET_TYPES[state.betType];
-    if (state.betPicks.length !== info.pickCount) {
-      alert(`「${info.name}」需要選擇 ${info.pickCount} 匹馬！`);
-      return;
-    }
     const stake = Math.floor(Number($('bet-stake-input').value) / 10) * 10;
     if (!stake || stake < 10) {
       alert('每注最低投注額為 $10（以 $10 為單位）！');
@@ -537,10 +885,56 @@
       return;
     }
 
-    const estOdds = HKBetting.estimateOdds(state.race, state.betType, state.betPicks);
+    // 1. 過關投注單
+    if (state.betType === 'ALLUP') {
+      if (state.allUpDraftLegs.length < 2) {
+        alert('「過關」最少需要選擇 2 個不同場次（2串1 至 4串1）！請按上方場次按鈕（例如 R2 / R4）再選另一場馬匹。');
+        return;
+      }
+      const estMult = HKBetting.estimateAllUpMultiplier(state.meeting, state.allUpDraftLegs);
+      state.profile.balance -= stake;
+      state.profile.betTotalStake += stake;
+      state.allUpTickets.unshift({
+        id: 'au_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+        stake,
+        estMult,
+        accumulatedMult: 1,
+        status: 'active', // active | won | lost
+        payout: 0,
+        legs: state.allUpDraftLegs.map(l => ({
+          ...l,
+          status: 'pending',
+          actualMult: null
+        }))
+      });
+      state.allUpDraftLegs = [];
+      saveProfile();
+      updateTopbar();
+      renderBettingPanel();
+      renderMeetingSchedule();
+      renderRaceCard();
+      HKSound.playBetConfirm();
+      return;
+    }
+
+    // 2. 單場投注單
+    const curRace = getCurrentRace();
+    if (state.viewingRaceIdx !== state.currentRaceIdx) {
+      viewRaceByIndex(state.currentRaceIdx, false);
+      alert(`已切換回本場（第 ${curRace.raceNumber} 場），請重新點選本場馬號！`);
+      return;
+    }
+    const info = HKBetting.BET_TYPES[state.betType];
+    if (state.betPicks.length !== info.pickCount) {
+      alert(`「${info.name}」需要選擇 ${info.pickCount} 匹馬！`);
+      return;
+    }
+
+    const estOdds = HKBetting.estimateOdds(curRace, state.betType, state.betPicks);
     state.profile.balance -= stake;
     state.tickets.push({
       id: 't_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+      raceNumber: curRace.raceNumber,
       type: state.betType,
       picks: [...state.betPicks].sort((a, b) => a - b),
       stake,
@@ -557,14 +951,16 @@
 
   // ==================== 騎師簡報面板 ====================
   function renderJockeyPanel() {
-    const h = state.race.horses.find(x => x.number === state.jockeyMountNum) || state.race.horses[0];
+    const curRace = getCurrentRace();
+    if (!curRace) return;
+    const h = curRace.horses.find(x => x.number === state.jockeyMountNum) || curRace.horses[0];
     if (!h) return;
 
     $('jockey-mount-preview').innerHTML = `
       <div class="mount-preview-top">
         ${HKData.renderSilkSVG(h.silk, 52)}
         <div>
-          <h4>${h.number}號「${h.name}」</h4>
+          <h4>第${curRace.raceNumber}場・${h.number}號「${h.name}」</h4>
           <div class="insp-sub">第 ${h.draw} 檔 ｜ ${h.weight}磅 ｜ ${h.style.name}跑法 ｜ ${h.paddock.badge}</div>
         </div>
       </div>
@@ -579,18 +975,31 @@
 
   // ==================== 賽事啟動與實時動畫循環 ====================
   function startRace() {
-    if (!state.race || state.race.status !== 'open') return;
+    const curRace = getCurrentRace();
+    if (!curRace || curRace.status !== 'open') return;
+
+    // 確保同步到本場準備開跑的賽事
+    state.viewingRaceIdx = state.currentRaceIdx;
+    state.race = curRace;
     HKSound.playClick();
 
-    // 若處於騎師模式但身上尚有退回的公眾注單，依馬會規例退還
+    // 若處於騎師模式但身上尚有本場單場注單，依馬會規例退還
     if (state.mode === 'jockey' && state.tickets.length > 0) {
-      refundAllTickets();
+      refundAllTickets(false);
     }
 
-    state.race.status = 'racing';
+    curRace.status = 'racing';
     const betHorseNums = new Set();
     if (state.mode === 'betting') {
       state.tickets.forEach(t => t.picks.forEach(n => betHorseNums.add(n)));
+      // 亦把本場有「過關」關次的馬匹標記為心水馬，直播中高亮及旁述點名！
+      state.allUpTickets.filter(t => t.status === 'active').forEach(t => {
+        t.legs.forEach(l => {
+          if (l.raceNumber === curRace.raceNumber && l.status === 'pending') {
+            betHorseNums.add(l.horseNumber);
+          }
+        });
+      });
     }
 
     // 設定渲染視角 (騎師模式依偏好，公眾下注模式固定橫向電視直播)
@@ -780,14 +1189,29 @@
 
   function renderLiveBetsStrip() {
     const strip = $('live-bets-strip');
-    if (state.tickets.length === 0) {
+    const curRNum = state.race.raceNumber;
+    const allUpLegsThisRace = [];
+    state.allUpTickets.filter(t => t.status === 'active').forEach(t => {
+      t.legs.forEach(l => {
+        if (l.raceNumber === curRNum && l.status === 'pending') {
+          allUpLegsThisRace.push({ ticket: t, leg: l });
+        }
+      });
+    });
+
+    if (state.tickets.length === 0 && allUpLegsThisRace.length === 0) {
       strip.innerHTML = `<span class="muted">本場純觀賽（未落注）</span>`;
       return;
     }
-    strip.innerHTML = state.tickets.map(t => {
+    const singleHtml = state.tickets.map(t => {
       const info = HKBetting.BET_TYPES[t.type];
       return `<span class="live-bet-badge"><strong>${info.name}</strong> ${t.picks.join('-')}號 (${fmtMoney(t.stake)})</span>`;
     }).join('');
+    const allUpHtml = allUpLegsThisRace.map(({ ticket, leg }) => {
+      const pTxt = leg.pool === 'PLACE' ? '位置' : '獨贏';
+      return `<span class="live-bet-badge" style="border-color:#ef4444;background:rgba(239,68,68,0.2)"><strong>🔥${ticket.legs.length}串1過關</strong> ${pTxt} ${leg.horseNumber}號 (${fmtMoney(ticket.stake)})</span>`;
+    }).join('');
+    strip.innerHTML = singleHtml + allUpHtml;
   }
 
   function showCanvasToast(text, borderColor = '#fbbf24', duration = 1400) {
@@ -895,10 +1319,69 @@
       </div>
     `;
 
+    // 檢核所有進行中「過關 (All-Up)」注單於本場的過關戰況！
+    const allUpEval = HKBetting.evaluateAllUpAfterRace(state.allUpTickets, race.raceNumber, dividends);
+    if (allUpEval.totalPayout > 0) {
+      state.profile.balance += allUpEval.totalPayout;
+      state.profile.betTotalReturn += allUpEval.totalPayout;
+      allUpEval.newlyWon.forEach(t => {
+        state.profile.history.unshift({
+          mode: 'betting',
+          raceLabel: `🔥 ${t.legs.length}串1 混合過關 (${state.meeting.name})`,
+          detail: `${t.legs.map(l => `R${l.raceNumber}#${l.horseNumber}`).join('×')} 全數過關！總倍數 ${t.accumulatedMult.toFixed(1)}倍`,
+          net: t.payout - t.stake
+        });
+      });
+      HKSound.playFanfare(true);
+      if (typeof HKCommentary !== 'undefined' && HKCommentary.isEnabled()) {
+        const biggest = allUpEval.newlyWon[0];
+        setTimeout(() => {
+          HKCommentary.speak(HKCommentary.SCRIPTS.allUpJackpot(biggest.legs.length, allUpEval.totalPayout), { priority: 3, excitement: 0.92 });
+        }, 1200);
+      }
+    }
+
+    const hasAllUpUpdate = allUpEval.newlyWon.length > 0 || allUpEval.progressed.length > 0 || allUpEval.newlyLost.length > 0;
+    const allUpUpdateHtml = hasAllUpUpdate ? `
+      <div style="margin-top:12px;border-top:1px solid rgba(148,163,184,0.2);padding-top:10px;display:flex;flex-direction:column;gap:6px">
+        <div style="font-size:0.84rem;font-weight:800;color:#fbbf24">🔥 混合過關戰況更新</div>
+        ${allUpEval.newlyWon.map(t => `
+          <div class="ticket-item" style="border-left-color:#10b981;background:rgba(16,185,129,0.18)">
+            <div class="ticket-item-meta">
+              <div><strong style="color:#4ade80">🏆 ${t.legs.length}串1 全部過關！</strong> (${t.accumulatedMult.toFixed(1)}倍)</div>
+              <div class="ticket-sub">注額 ${fmtMoney(t.stake)}</div>
+            </div>
+            <strong style="color:#4ade80;font-size:1.05rem">+${fmtMoney(t.payout)}</strong>
+          </div>
+        `).join('')}
+        ${allUpEval.progressed.map(({ ticket, leg, remaining }) => `
+          <div class="ticket-item" style="border-left-color:#fbbf24">
+            <div class="ticket-item-meta">
+              <div><strong style="color:#fde68a">✅ 第 ${leg.raceNumber} 場過關！</strong> (${leg.horseNumber}號${leg.horseName} ${leg.actualMult}x)</div>
+              <div class="ticket-sub">${ticket.legs.length}串1 已累積 ${ticket.accumulatedMult.toFixed(1)}倍，尚餘 ${remaining} 關！</div>
+            </div>
+            <strong style="color:#fbbf24">衝刺中 🔥</strong>
+          </div>
+        `).join('')}
+        ${allUpEval.newlyLost.map(({ ticket, leg }) => `
+          <div class="ticket-item" style="border-left-color:#ef4444">
+            <div class="ticket-item-meta">
+              <div><strong style="color:#fca5a5">❌ ${ticket.legs.length}串1 於第 ${leg.raceNumber} 場斷纜</strong></div>
+              <div class="ticket-sub">${leg.horseNumber}號${leg.horseName} 未能命中 (${fmtMoney(ticket.stake)})</div>
+            </div>
+            <strong style="color:#94a3b8">未過關</strong>
+          </div>
+        `).join('')}
+      </div>
+    ` : '';
+
     // 依模式結算並寫入存檔
     if (state.mode === 'jockey' && outcome.jockeyReport) {
       $('res-jockey-card').classList.remove('hidden');
-      $('res-my-payout-card').classList.add('hidden');
+      $('res-my-payout-card').classList.toggle('hidden', !hasAllUpUpdate);
+      if (hasAllUpUpdate) {
+        $('res-my-payout-content').innerHTML = `<div class="payout-summary-box">${allUpUpdateHtml}</div>`;
+      }
       const rep = outcome.jockeyReport;
       const mount = race.horses.find(h => h.number === state.jockeyMountNum);
 
@@ -942,7 +1425,8 @@
       if (state.tickets.length === 0) {
         $('res-my-payout-content').innerHTML = `
           <div class="payout-summary-box">
-            <div class="empty-tip">本場為純觀賽模式，沒有下注紀錄。準備好下一場小試牛刀嗎？</div>
+            ${hasAllUpUpdate ? '' : '<div class="empty-tip">本場為純觀賽模式，沒有單場下注紀錄。準備好下一場小試牛刀嗎？</div>'}
+            ${allUpUpdateHtml}
           </div>
         `;
       } else {
@@ -958,7 +1442,7 @@
           net: settlement.netProfit
         });
 
-        if (settlement.totalPayout > 0) {
+        if (settlement.totalPayout > 0 && allUpEval.totalPayout === 0) {
           HKSound.playFanfare(settlement.netProfit >= 500);
           if (settlement.netProfit > 0 && typeof HKCommentary !== 'undefined' && HKCommentary.isEnabled()) {
             setTimeout(() => {
@@ -972,7 +1456,7 @@
           <div class="payout-summary-box">
             <div class="profit-banner ${isWin ? 'win' : 'lose'}">
               <div style="font-size:0.84rem;color:#cbd5e1">
-                總注額 ${fmtMoney(settlement.totalStake)} ｜ 總派彩 ${fmtMoney(settlement.totalPayout)}
+                本場單場注額 ${fmtMoney(settlement.totalStake)} ｜ 單場派彩 ${fmtMoney(settlement.totalPayout)}
               </div>
               <div class="profit-big" style="color:${settlement.netProfit >= 0 ? '#4ade80' : '#f87171'}">
                 ${settlement.netProfit >= 0 ? '+' : ''}${fmtMoney(settlement.netProfit)}
@@ -995,14 +1479,20 @@
                 `;
               }).join('')}
             </div>
+            ${allUpUpdateHtml}
           </div>
         `;
       }
       state.tickets = [];
     }
 
+    // 更新「進入下一場」按鈕文字 (最後一場改為開啟新賽馬日)
+    const isLastRaceOfDay = state.currentRaceIdx + 1 >= state.meeting.races.length;
+    $('btn-next-race').textContent = isLastRaceOfDay
+      ? '🌅 全日完賽・進入下個賽馬日'
+      : `➡️ 進入第 ${state.currentRaceIdx + 2} 場「${state.meeting.races[state.currentRaceIdx + 1].name}」`;
+
     state.profile.history = state.profile.history.slice(0, 40);
-    state.profile.raceNumber = race.raceNumber + 1;
     saveProfile();
     updateTopbar();
     showView('results');
@@ -1139,8 +1629,18 @@
   function startOddsTicker() {
     if (state.oddsTimer) clearInterval(state.oddsTimer);
     state.oddsTimer = setInterval(() => {
+      const curRace = getCurrentRace();
+      if (!$('view-lobby').classList.contains('active')) return;
+      if (curRace && curRace.status === 'racing') return;
       if (state.race && state.race.status === 'open') {
         HKData.tickOdds(state.race);
+        // 同步更新過關草稿中該場的參考賠率
+        state.allUpDraftLegs.forEach(leg => {
+          if (leg.raceNumber === state.race.raceNumber) {
+            const h = state.race.horses.find(x => x.number === leg.horseNumber);
+            if (h) leg.estOdds = leg.pool === 'PLACE' ? h.placeOdds : h.winOdds;
+          }
+        });
         renderRaceCard();
         if (state.mode === 'betting') renderBettingPanel();
         else renderJockeyPanel();
@@ -1153,31 +1653,59 @@
     // 模式切換
     ['betting', 'jockey'].forEach(m => {
       $(`btn-mode-${m}`).addEventListener('click', () => {
-        if (state.race && state.race.status === 'racing') return;
+        const curRace = getCurrentRace();
+        if (curRace && curRace.status === 'racing') return;
         HKSound.playClick();
         if (m === 'jockey' && state.tickets.length > 0) {
-          refundAllTickets();
+          refundAllTickets(false);
         }
         state.mode = m;
         updateTopbar();
+        if (m === 'jockey' && state.viewingRaceIdx !== state.currentRaceIdx) {
+          viewRaceByIndex(state.currentRaceIdx, false);
+          return;
+        }
         renderRaceCard();
         if (m === 'betting') renderBettingPanel();
         else renderJockeyPanel();
       });
     });
 
-    // 馬場切換 & 換一場
-    $('select-venue').addEventListener('change', (e) => {
-      if (state.race && state.race.status === 'racing') return;
-      state.venueId = e.target.value;
+    // 賽馬日切換 & 重新編排新賽日
+    $('select-meeting').addEventListener('change', (e) => {
+      const curRace = getCurrentRace();
+      if (curRace && curRace.status === 'racing') return;
       HKSound.playClick();
-      startNewRace(state.profile.raceNumber, state.venueId);
+      startNewMeeting(e.target.value);
     });
 
     $('btn-new-race').addEventListener('click', () => {
-      if (state.race && state.race.status === 'racing') return;
+      const curRace = getCurrentRace();
+      if (curRace && curRace.status === 'racing') return;
       HKSound.playClick();
-      startNewRace(state.profile.raceNumber, state.venueId);
+      startNewMeeting(state.meetingTemplateId);
+    });
+
+    // 本日賽程表展開/收合 & 預覽返回本場
+    $('btn-toggle-schedule-table').addEventListener('click', () => {
+      HKSound.playClick();
+      state.scheduleExpanded = !state.scheduleExpanded;
+      $('schedule-full-table-wrap').classList.toggle('hidden', !state.scheduleExpanded);
+      $('btn-toggle-schedule-table').textContent = state.scheduleExpanded ? '📋 收合詳細賽程' : '📋 展開全日詳細表';
+    });
+
+    $('btn-back-current-race').addEventListener('click', () => {
+      HKSound.playClick();
+      viewRaceByIndex(state.currentRaceIdx, false);
+    });
+
+    // 過關本關彩池切換 (獨贏 / 位置)
+    ['btn-allup-pool-win', 'btn-allup-pool-place'].forEach(id => {
+      $(id).addEventListener('click', (e) => {
+        HKSound.playClick();
+        state.allUpPool = e.currentTarget.dataset.apool;
+        renderBettingPanel();
+      });
     });
 
     // 救濟金
@@ -1245,7 +1773,7 @@
         localStorage.removeItem(SAVE_KEY);
         state.profile = loadProfile();
         $('modal-history').classList.add('hidden');
-        startNewRace(1, state.venueId);
+        startNewMeeting(state.meetingTemplateId);
         updateTopbar();
       }
     });
@@ -1291,13 +1819,13 @@
     // 賽後按鈕
     $('btn-next-race').addEventListener('click', () => {
       HKSound.playClick();
-      startNewRace(state.profile.raceNumber, state.venueId);
+      advanceToNextRace();
     });
     $('btn-switch-mode-after').addEventListener('click', () => {
       HKSound.playClick();
       state.mode = state.mode === 'betting' ? 'jockey' : 'betting';
       updateTopbar();
-      startNewRace(state.profile.raceNumber, state.venueId);
+      advanceToNextRace();
     });
 
     // 終點影相控制按鈕 & 重播入口
