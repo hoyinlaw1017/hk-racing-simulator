@@ -78,7 +78,12 @@
     lastOutcome: null,
     pfZoom: 1,
     pfHighContrast: false,
-    replayController: null
+    replayController: null,
+    // 4 人聯機對戰專屬狀態
+    mpBalance: 10000,
+    mpCreateMode: 'betting',
+    mpPodiumMode: 'betting',
+    mpMyReady: false
   };
 
   // DOM 參考
@@ -88,16 +93,45 @@
     return '$' + Math.round(n).toLocaleString('en-US');
   }
 
+  function isMpRoom() {
+    return typeof HKMultiplayer !== 'undefined' && HKMultiplayer.isInRoom();
+  }
+  function isMpHost() {
+    return typeof HKMultiplayer !== 'undefined' && HKMultiplayer.isHost();
+  }
+  function isMpGuest() {
+    return typeof HKMultiplayer !== 'undefined' && HKMultiplayer.isGuest();
+  }
+  function getActiveBalance() {
+    return isMpRoom() ? state.mpBalance : state.profile.balance;
+  }
+  function setActiveBalance(val) {
+    if (isMpRoom()) {
+      state.mpBalance = Math.max(0, Math.round(val));
+    } else {
+      state.profile.balance = Math.max(0, Math.round(val));
+      saveProfile();
+    }
+  }
+  function isMpSettingsLocked() {
+    if (!isMpRoom()) return false;
+    if (isMpGuest()) return true;
+    const rm = HKMultiplayer.getRoom();
+    return Boolean(rm && rm.locked);
+  }
+
   // ==================== 初始化 ====================
   function init() {
     state.renderer = new HKRaceRenderer.RaceRenderer($('race-canvas'));
     state.renderer.setViewMode(state.jockeyViewMode);
     initVoiceSystem();
+    initMultiplayerSystem();
     bindEvents();
     syncViewModeUI();
     startNewMeeting(state.meetingTemplateId);
     updateTopbar();
     startOddsTicker();
+    checkInviteUrlParam();
   }
 
   function getCurrentRace() {
@@ -213,6 +247,7 @@
     if (state.engine) {
       state.engine.input.hold = (mode === 'hold');
       state.engine.input.urge = (mode === 'urge');
+      if (isMpGuest()) HKMultiplayer.sendGuestInput(state.engine.input);
     }
   }
 
@@ -273,10 +308,31 @@
     renderJockeyPanel();
   }
 
-  // 進入本日下一場賽事 (若 8 場已全部跑完則展開下一賽馬日)
+  // 進入本日下一場賽事 (若 8 場已全部跑完則展開下一賽馬日；聯機房主同步推進或開頒獎台)
   function advanceToNextRace() {
+    if (isMpGuest()) {
+      alert('請等待房主切換至下一場賽事！');
+      return;
+    }
     if (!state.meeting) {
       startNewMeeting(state.meetingTemplateId);
+      return;
+    }
+    if (isMpHost()) {
+      const nextIdx = state.currentRaceIdx + 1;
+      if (nextIdx >= state.meeting.races.length) {
+        HKMultiplayer.hostAdvanceRace(nextIdx); // 觸發全日總決賽頒獎台並解鎖房主設定！
+        return;
+      }
+      state.currentRaceIdx = nextIdx;
+      state.tickets = [];
+      const curRNum = getCurrentRace().raceNumber;
+      state.allUpDraftLegs = state.allUpDraftLegs.filter(l => l.raceNumber >= curRNum);
+      HKMultiplayer.hostAdvanceRace(nextIdx);
+      const rm = HKMultiplayer.getRoom();
+      const me = rm && rm.players.find(p => p.id === HKMultiplayer.getMyId());
+      if (me && me.mountNum) state.jockeyMountNum = me.mountNum;
+      viewRaceByIndex(state.currentRaceIdx, true);
       return;
     }
     if (state.currentRaceIdx + 1 < state.meeting.races.length) {
@@ -312,8 +368,7 @@
       state.allUpTickets = [];
     }
     if (refund > 0) {
-      state.profile.balance += refund;
-      saveProfile();
+      setActiveBalance(getActiveBalance() + refund);
       updateTopbar();
     }
   }
@@ -341,6 +396,12 @@
     const curRace = getCurrentRace();
     if (!scrollBtn || !startBtn || !curRace) return;
 
+    if (isMpGuest()) {
+      scrollBtn.textContent = state.mode === 'betting' ? '🎫 投注/過關' : '🐎 選座騎';
+      startBtn.textContent = state.mpMyReady ? '✅ 已準備 (等房主)' : '✅ 點擊準備就緒';
+      return;
+    }
+
     if (state.mode === 'betting') {
       const activeAllUp = state.allUpTickets.filter(t => t.status === 'active').length;
       const cnt = state.tickets.length + activeAllUp;
@@ -354,16 +415,36 @@
   }
 
   function updateTopbar() {
-    $('hud-balance').textContent = fmtMoney(state.profile.balance);
+    const bal = getActiveBalance();
+    const inRoom = isMpRoom();
+    const locked = isMpSettingsLocked();
+    const rm = inRoom ? HKMultiplayer.getRoom() : null;
+
+    $('hud-balance').textContent = fmtMoney(bal);
     $('hud-career').textContent = `${state.profile.jockeyWins}冠 / ${state.profile.jockeyRides}場`;
-    $('btn-relief').classList.toggle('hidden', state.profile.balance >= 100);
+    // 聯機賽日禁用免費救濟金以保持比拼公平
+    $('btn-relief').classList.toggle('hidden', inRoom || bal >= 100);
     $('btn-mode-betting').classList.toggle('active', state.mode === 'betting');
     $('btn-mode-jockey').classList.toggle('active', state.mode === 'jockey');
     $('panel-betting').classList.toggle('hidden', state.mode !== 'betting');
     $('panel-jockey').classList.toggle('hidden', state.mode !== 'jockey');
+
+    // 聯機按鈕與設定鎖定視覺
+    const mpBtn = $('btn-open-mp');
+    if (mpBtn) {
+      mpBtn.textContent = inRoom && rm ? `🌐 房 ${rm.code}` : '🌐 聯機';
+      mpBtn.classList.toggle('in-room', inRoom);
+    }
+    ['btn-mode-betting', 'btn-mode-jockey', 'select-meeting', 'btn-new-race'].forEach(id => {
+      const el = $(id);
+      if (!el) return;
+      el.classList.toggle('control-locked', locked);
+      if (el.tagName === 'SELECT') el.disabled = locked;
+    });
+
     $('card-mode-hint').textContent = state.mode === 'betting'
       ? '點擊馬匹查看詳細能力與晨操，或點擊右側「選馬」加入投注'
-      : '點擊「選為座騎」挑選你將親自下場策騎出戰的馬匹！';
+      : '點擊「策騎」挑選你將親自下場策騎出戰的馬匹！';
     updateMobileStickyBar();
   }
 
@@ -465,10 +546,23 @@
       previewBanner.classList.add('hidden');
     }
 
-    // 更新開跑按鈕文案，清楚顯示即將開跑的場次
+    // 更新開跑按鈕文案 (聯機客端改為等待房主開跑，避免不同步)
     if (curRace) {
-      $('btn-start-bet-race').textContent = `🏁 截止投注・開始第 ${curRace.raceNumber} 場「${curRace.name}」`;
-      $('btn-start-jockey-race').textContent = `🏇 策騎上陣！開始第 ${curRace.raceNumber} 場「${curRace.name}」`;
+      if (isMpGuest()) {
+        $('btn-start-bet-race').textContent = `⏳ 等待房主開始第 ${curRace.raceNumber} 場「${curRace.name}」`;
+        $('btn-start-jockey-race').textContent = `⏳ 等待房主開始第 ${curRace.raceNumber} 場「${curRace.name}」`;
+        $('btn-start-bet-race').disabled = true;
+        $('btn-start-jockey-race').disabled = true;
+        $('btn-start-bet-race').classList.add('control-locked');
+        $('btn-start-jockey-race').classList.add('control-locked');
+      } else {
+        $('btn-start-bet-race').disabled = false;
+        $('btn-start-jockey-race').disabled = false;
+        $('btn-start-bet-race').classList.remove('control-locked');
+        $('btn-start-jockey-race').classList.remove('control-locked');
+        $('btn-start-bet-race').textContent = `🏁 截止投注・開始第 ${curRace.raceNumber} 場「${curRace.name}」`;
+        $('btn-start-jockey-race').textContent = `🏇 策騎上陣！開始第 ${curRace.raceNumber} 場「${curRace.name}」`;
+      }
     }
   }
 
@@ -491,10 +585,17 @@
     const tbody = $('racecard-tbody');
     tbody.innerHTML = '';
 
+    const mpRoom = isMpRoom() ? HKMultiplayer.getRoom() : null;
+    const myMpId = isMpRoom() ? HKMultiplayer.getMyId() : null;
+
     for (const h of state.race.horses) {
       let isSelected = false;
+      let takenByOther = null;
       if (state.mode === 'jockey') {
         isSelected = h.number === state.jockeyMountNum;
+        if (mpRoom && state.viewingRaceIdx === state.currentRaceIdx) {
+          takenByOther = mpRoom.players.find(p => p.id !== myMpId && p.mountNum === h.number) || null;
+        }
       } else if (state.betType === 'ALLUP') {
         const leg = state.allUpDraftLegs.find(l => l.raceNumber === state.race.raceNumber);
         isSelected = Boolean(leg && leg.horseNumber === h.number);
@@ -509,7 +610,7 @@
       const trendIcon = h.oddsTrend === -1 ? '↘' : h.oddsTrend === 1 ? '↗' : '';
 
       const actLabel = state.mode === 'jockey'
-        ? (isSelected ? '✓ 座騎' : '策騎')
+        ? (takenByOther ? `👤${takenByOther.name.slice(0, 4)}` : isSelected ? '✓ 座騎' : '策騎')
         : state.betType === 'ALLUP'
           ? (isSelected ? '✓ 已入關' : '+ 入關')
           : (isSelected ? '✓ 已選' : '+ 選號');
@@ -564,6 +665,10 @@
           if (state.viewingRaceIdx !== state.currentRaceIdx) {
             viewRaceByIndex(state.currentRaceIdx, false);
             return;
+          }
+          if (isMpRoom()) {
+            const ok = HKMultiplayer.pickMount(h.number);
+            if (!ok) return;
           }
           state.jockeyMountNum = h.number;
           renderJockeyPanel();
@@ -751,11 +856,11 @@
           const id = btn.dataset.delId;
           const idx = state.tickets.findIndex(x => x.id === id);
           if (idx >= 0) {
-            state.profile.balance += state.tickets[idx].stake;
+            setActiveBalance(getActiveBalance() + state.tickets[idx].stake);
             state.tickets.splice(idx, 1);
-            saveProfile();
             updateTopbar();
             renderBettingPanel();
+            if (isMpRoom()) HKMultiplayer.setMyReady(state.mpMyReady, state.tickets.length + state.allUpTickets.filter(x => x.status === 'active').length);
             HKSound.playClick();
           }
         });
@@ -798,12 +903,12 @@
           const id = btn.dataset.delAllup;
           const idx = state.allUpTickets.findIndex(x => x.id === id);
           if (idx >= 0 && state.allUpTickets[idx].legs.every(l => l.status === 'pending')) {
-            state.profile.balance += state.allUpTickets[idx].stake;
+            setActiveBalance(getActiveBalance() + state.allUpTickets[idx].stake);
             state.allUpTickets.splice(idx, 1);
-            saveProfile();
             updateTopbar();
             renderBettingPanel();
             renderMeetingSchedule();
+            if (isMpRoom()) HKMultiplayer.setMyReady(state.mpMyReady, state.tickets.length + state.allUpTickets.filter(x => x.status === 'active').length);
             HKSound.playClick();
           }
         });
@@ -880,8 +985,8 @@
       alert('每注最低投注額為 $10（以 $10 為單位）！');
       return;
     }
-    if (stake > state.profile.balance) {
-      alert('戶口結餘不足！請調低注額，或領取救濟金。');
+    if (stake > getActiveBalance()) {
+      alert(isMpRoom() ? '聯機賽日籌碼不足！請調低注額。' : '戶口結餘不足！請調低注額，或領取救濟金。');
       return;
     }
 
@@ -892,8 +997,11 @@
         return;
       }
       const estMult = HKBetting.estimateAllUpMultiplier(state.meeting, state.allUpDraftLegs);
-      state.profile.balance -= stake;
-      state.profile.betTotalStake += stake;
+      setActiveBalance(getActiveBalance() - stake);
+      if (!isMpRoom()) {
+        state.profile.betTotalStake += stake;
+        saveProfile();
+      }
       state.allUpTickets.unshift({
         id: 'au_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
         stake,
@@ -908,11 +1016,11 @@
         }))
       });
       state.allUpDraftLegs = [];
-      saveProfile();
       updateTopbar();
       renderBettingPanel();
       renderMeetingSchedule();
       renderRaceCard();
+      if (isMpRoom()) HKMultiplayer.setMyReady(state.mpMyReady, state.tickets.length + state.allUpTickets.filter(x => x.status === 'active').length);
       HKSound.playBetConfirm();
       return;
     }
@@ -931,7 +1039,7 @@
     }
 
     const estOdds = HKBetting.estimateOdds(curRace, state.betType, state.betPicks);
-    state.profile.balance -= stake;
+    setActiveBalance(getActiveBalance() - stake);
     state.tickets.push({
       id: 't_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
       raceNumber: curRace.raceNumber,
@@ -942,10 +1050,10 @@
     });
 
     state.betPicks = [];
-    saveProfile();
     updateTopbar();
     renderBettingPanel();
     renderRaceCard();
+    if (isMpRoom()) HKMultiplayer.setMyReady(state.mpMyReady, state.tickets.length + state.allUpTickets.filter(x => x.status === 'active').length);
     HKSound.playBetConfirm();
   }
 
@@ -975,6 +1083,10 @@
 
   // ==================== 賽事啟動與實時動畫循環 ====================
   function startRace() {
+    if (isMpGuest()) {
+      alert('請等待房主按下開始賽事！你可以先按「我已準備就緒」。');
+      return;
+    }
     const curRace = getCurrentRace();
     if (!curRace || curRace.status !== 'open') return;
 
@@ -988,11 +1100,19 @@
       refundAllTickets(false);
     }
 
+    // 若為聯機房主：鎖定第 1 場開始後的模式與賽馬日設定，並廣播同步給所有成員！
+    let mpHumanPlayers = null;
+    if (isMpHost()) {
+      mpHumanPlayers = HKMultiplayer.hostStartRace(state.currentRaceIdx, curRace);
+      const myHp = mpHumanPlayers && mpHumanPlayers.find(hp => hp.id === HKMultiplayer.getMyId());
+      if (myHp) state.jockeyMountNum = myHp.horseNum;
+      updateTopbar();
+    }
+
     curRace.status = 'racing';
     const betHorseNums = new Set();
     if (state.mode === 'betting') {
       state.tickets.forEach(t => t.picks.forEach(n => betHorseNums.add(n)));
-      // 亦把本場有「過關」關次的馬匹標記為心水馬，直播中高亮及旁述點名！
       state.allUpTickets.filter(t => t.status === 'active').forEach(t => {
         t.legs.forEach(l => {
           if (l.raceNumber === curRace.raceNumber && l.status === 'pending') {
@@ -1008,10 +1128,13 @@
 
     state.engine = new HKRaceEngine.RaceEngine(state.race, {
       mode: state.mode,
+      localPlayerId: isMpHost() ? HKMultiplayer.getMyId() : 'local',
       playerHorseNum: state.mode === 'jockey' ? state.jockeyMountNum : null,
+      humanPlayers: mpHumanPlayers,
       betHorseNums: Array.from(betHorseNums),
       onCommentary: (msg, meta = {}) => {
         $('live-commentary').textContent = msg;
+        if (isMpHost()) HKMultiplayer.hostBroadcastCommentary(msg, meta);
         if (typeof HKCommentary !== 'undefined' && HKCommentary.isEnabled()) {
           HKCommentary.speak(msg, {
             priority: meta.priority ?? 2,
@@ -1026,16 +1149,73 @@
         const col = ev.type === 'perfect' ? '#fbbf24' : ev.type === 'good' ? '#4ade80' : '#f87171';
         showCanvasToast(ev.text, col, 1100);
       },
+      onRemoteFeedback: (pid, category, ev) => {
+        if (isMpHost()) HKMultiplayer.hostSendFeedback(pid, category, ev);
+      },
       onFinish: (outcome) => {
+        if (isMpHost()) {
+          HKMultiplayer.hostFinishRace(outcome);
+        }
         setTimeout(() => showResultsScreen(outcome), 1300);
       }
     });
 
     // 準備直播 UI
+    _prepareLiveRaceUI(state.race, Array.from(betHorseNums));
+
+    state.lastFrameTime = performance.now();
+    if (state.rafId) cancelAnimationFrame(state.rafId);
+    state.rafId = requestAnimationFrame(raceLoop);
+  }
+
+  // 聯機客端啟動同步賽事直播 (接收房主 race_start)
+  function startGuestRace(msg) {
+    if (!state.meeting) return;
+    state.currentRaceIdx = msg.raceIdx;
+    state.viewingRaceIdx = msg.raceIdx;
+    state.race = state.meeting.races[msg.raceIdx] || msg.race;
+    state.mode = msg.mode || state.mode;
+    state.race.status = 'racing';
+
+    const myId = HKMultiplayer.getMyId();
+    const myHp = (msg.humanPlayers || []).find(hp => hp.id === myId);
+    if (myHp) state.jockeyMountNum = myHp.horseNum;
+
+    const betHorseNums = new Set();
+    if (state.mode === 'betting') {
+      state.tickets.forEach(t => t.picks.forEach(n => betHorseNums.add(n)));
+      state.allUpTickets.filter(t => t.status === 'active').forEach(t => {
+        t.legs.forEach(l => {
+          if (l.raceNumber === state.race.raceNumber && l.status === 'pending') {
+            betHorseNums.add(l.horseNumber);
+          }
+        });
+      });
+    }
+
+    state.renderer.setViewMode(state.mode === 'jockey' ? state.jockeyViewMode : 'side');
+    syncViewModeUI();
+
+    state.engine = HKMultiplayer.createRemoteProxy(
+      state.race,
+      state.mode,
+      myId,
+      msg.humanPlayers || [],
+      Array.from(betHorseNums)
+    );
+
+    _prepareLiveRaceUI(state.race, Array.from(betHorseNums));
+
+    state.lastFrameTime = performance.now();
+    if (state.rafId) cancelAnimationFrame(state.rafId);
+    state.rafId = requestAnimationFrame(raceLoop);
+  }
+
+  function _prepareLiveRaceUI(race, betHorseNumsArr) {
     showView('race');
     const introText = typeof HKCommentary !== 'undefined'
-      ? HKCommentary.SCRIPTS.preRaceIntro(state.race, Array.from(betHorseNums))
-      : `${state.race.venue.name} 第${state.race.raceNumber}場「${state.race.name}」(${state.race.distance}米) 馬匹已入閘！`;
+      ? HKCommentary.SCRIPTS.preRaceIntro(race, betHorseNumsArr)
+      : `${race.venue.name} 第${race.raceNumber}場「${race.name}」(${race.distance}米) 馬匹已入閘！`;
     $('live-commentary').textContent = `🎙️ ${introText}`;
     if (typeof HKCommentary !== 'undefined' && HKCommentary.isEnabled()) {
       HKCommentary.speak(introText, { priority: 2, excitement: 0.15 });
@@ -1045,22 +1225,22 @@
     $('lb-camera-hint').textContent = state.mode === 'betting' ? '點擊鎖定鏡頭' : '即時走位';
 
     if (state.mode === 'jockey') {
-      const mount = state.race.horses.find(h => h.number === state.jockeyMountNum);
+      const mount = race.horses.find(h => h.number === state.jockeyMountNum) || race.horses[0];
       $('hud-mount-name').textContent = `${mount.number}號「${mount.name}」`;
       $('pad-whip-label').textContent = '準備出閘！';
       $('pad-whip-hint').textContent = '開閘即按！';
       applyPaceMode('cruise');
     } else {
       renderLiveBetsStrip();
-      // 重置倍速按鈕
-      document.querySelectorAll('.speed-btn').forEach(b => b.classList.toggle('active', b.dataset.speed === '1'));
+      document.querySelectorAll('.speed-btn').forEach(b => {
+        b.classList.toggle('active', b.dataset.speed === '1');
+        // 聯機對戰鎖定 1x 同步速度，避免各玩家不同步
+        b.disabled = isMpRoom() && b.dataset.speed !== '1';
+        b.classList.toggle('control-locked', isMpRoom() && b.dataset.speed !== '1');
+      });
       $('btn-cam-leader').classList.add('active');
       $('btn-cam-bet').classList.remove('active');
     }
-
-    state.lastFrameTime = performance.now();
-    if (state.rafId) cancelAnimationFrame(state.rafId);
-    state.rafId = requestAnimationFrame(raceLoop);
   }
 
   function raceLoop(now) {
@@ -1069,6 +1249,9 @@
 
     if (!state.engine) return;
     state.engine.update(dt);
+    if (isMpHost()) {
+      HKMultiplayer.hostBroadcastFrame(state.engine);
+    }
     state.renderer.render(state.engine);
     updateRaceHUD();
 
@@ -1077,7 +1260,7 @@
     } else {
       // 完賽後再補繪幾幀讓馬匹緩步收韁
       let tailFrames = 45;
-      const tailLoop = (t) => {
+      const tailLoop = () => {
         if (!state.engine || tailFrames-- <= 0) return;
         state.engine.update(0.016);
         state.renderer.render(state.engine);
@@ -1259,26 +1442,39 @@
       : '官方終點影相';
     $('pf-margin-pill').textContent = marginText;
 
-    // 切換模式按鈕文字
-    $('btn-switch-mode-after').textContent = state.mode === 'betting'
+    // 切換模式按鈕 (聯機對戰中嚴格鎖定不可切換)
+    const switchBtn = $('btn-switch-mode-after');
+    switchBtn.classList.toggle('hidden', isMpRoom());
+    switchBtn.textContent = state.mode === 'betting'
       ? '🏇 下一場改玩騎師下場'
       : '🎫 下一場改玩公眾下注';
 
-    // 官方名次表
+    // 官方名次表 (聯機騎師模式顯示每位玩家的真實暱稱！)
+    const myMpId = isMpRoom() ? HKMultiplayer.getMyId() : null;
     $('results-tbody').innerHTML = outcome.results.map(r => {
+      const isMe = isMpRoom()
+        ? (r.humanPlayerId && r.humanPlayerId === myMpId)
+        : r.isPlayer;
+      const isOtherHuman = Boolean(r.humanPlayerName && !isMe);
       const medalCls = r.rank <= 3 ? `rank-medal rank-${r.rank}` : '';
-      const rowHighlight = r.isPlayer
+      const rowHighlight = isMe
         ? 'style="background:rgba(56,189,248,0.16)"'
-        : r.isBacked ? 'style="background:rgba(251,191,36,0.12)"' : '';
-      const badge = r.isPlayer ? ' <span class="style-pill" style="background:#0284c7">你策騎</span>'
+        : isOtherHuman
+          ? 'style="background:rgba(16,185,129,0.14)"'
+          : r.isBacked ? 'style="background:rgba(251,191,36,0.12)"' : '';
+      const badge = isMe ? ' <span class="style-pill" style="background:#0284c7">你策騎</span>'
+                  : isOtherHuman ? ` <span class="style-pill" style="background:#059669">👤${r.humanPlayerName}</span>`
                   : r.isBacked ? ' <span class="style-pill" style="background:#d97706">已投注</span>' : '';
+      const jockeyCol = isMe ? '<strong>你 (客串騎師)</strong>'
+                      : isOtherHuman ? `<strong>${r.humanPlayerName}</strong>`
+                      : r.horse.jockey.name;
       return `
         <tr ${rowHighlight}>
           <td><span class="${medalCls}">${r.rank}</span></td>
           <td><span class="horse-num-box">${r.horse.number}</span></td>
           <td>${HKData.renderSilkSVG(r.horse.silk, 28)}</td>
           <td><strong>${r.horse.name}</strong>${badge}</td>
-          <td>${r.isPlayer ? '<strong>你 (客串騎師)</strong>' : r.horse.jockey.name}</td>
+          <td>${jockeyCol}</td>
           <td style="font-family:monospace">${r.timeStr}</td>
           <td>${r.marginStr}</td>
           <td style="font-family:monospace">${HKData.formatOddsStr(r.horse.winOdds)}</td>
@@ -1322,16 +1518,18 @@
     // 檢核所有進行中「過關 (All-Up)」注單於本場的過關戰況！
     const allUpEval = HKBetting.evaluateAllUpAfterRace(state.allUpTickets, race.raceNumber, dividends);
     if (allUpEval.totalPayout > 0) {
-      state.profile.balance += allUpEval.totalPayout;
-      state.profile.betTotalReturn += allUpEval.totalPayout;
-      allUpEval.newlyWon.forEach(t => {
-        state.profile.history.unshift({
-          mode: 'betting',
-          raceLabel: `🔥 ${t.legs.length}串1 混合過關 (${state.meeting.name})`,
-          detail: `${t.legs.map(l => `R${l.raceNumber}#${l.horseNumber}`).join('×')} 全數過關！總倍數 ${t.accumulatedMult.toFixed(1)}倍`,
-          net: t.payout - t.stake
+      setActiveBalance(getActiveBalance() + allUpEval.totalPayout);
+      if (!isMpRoom()) {
+        state.profile.betTotalReturn += allUpEval.totalPayout;
+        allUpEval.newlyWon.forEach(t => {
+          state.profile.history.unshift({
+            mode: 'betting',
+            raceLabel: `🔥 ${t.legs.length}串1 混合過關 (${state.meeting.name})`,
+            detail: `${t.legs.map(l => `R${l.raceNumber}#${l.horseNumber}`).join('×')} 全數過關！總倍數 ${t.accumulatedMult.toFixed(1)}倍`,
+            net: t.payout - t.stake
+          });
         });
-      });
+      }
       HKSound.playFanfare(true);
       if (typeof HKCommentary !== 'undefined' && HKCommentary.isEnabled()) {
         const biggest = allUpEval.newlyWon[0];
@@ -1375,21 +1573,25 @@
       </div>
     ` : '';
 
-    // 依模式結算並寫入存檔
-    if (state.mode === 'jockey' && outcome.jockeyReport) {
+    // 依模式結算並寫入存檔 (聯機騎師模式自動抓自己 playerId 的個人騎師報告！)
+    const myJockeyReport = (isMpRoom() && outcome.jockeyReports && outcome.jockeyReports[myMpId])
+      ? outcome.jockeyReports[myMpId]
+      : outcome.jockeyReport;
+
+    if (state.mode === 'jockey' && myJockeyReport) {
       $('res-jockey-card').classList.remove('hidden');
       $('res-my-payout-card').classList.toggle('hidden', !hasAllUpUpdate);
       if (hasAllUpUpdate) {
         $('res-my-payout-content').innerHTML = `<div class="payout-summary-box">${allUpUpdateHtml}</div>`;
       }
-      const rep = outcome.jockeyReport;
-      const mount = race.horses.find(h => h.number === state.jockeyMountNum);
+      const rep = myJockeyReport;
+      const mount = race.horses.find(h => h.number === (rep.horseNum || state.jockeyMountNum)) || race.horses[0];
 
       state.profile.jockeyRides++;
       if (rep.rank === 1) state.profile.jockeyWins++;
       if (rep.rank <= 3) state.profile.jockeyPlaces++;
       state.profile.jockeyEarnings += rep.totalEarn;
-      state.profile.balance += rep.totalEarn;
+      setActiveBalance(getActiveBalance() + rep.totalEarn);
 
       state.profile.history.unshift({
         mode: 'jockey',
@@ -1422,6 +1624,8 @@
       $('res-jockey-card').classList.add('hidden');
       $('res-my-payout-card').classList.remove('hidden');
 
+      let raceBetPayoutTotal = allUpEval.totalPayout;
+
       if (state.tickets.length === 0) {
         $('res-my-payout-content').innerHTML = `
           <div class="payout-summary-box">
@@ -1431,16 +1635,19 @@
         `;
       } else {
         const settlement = HKBetting.settleTickets(state.tickets, dividends);
-        state.profile.balance += settlement.totalPayout;
-        state.profile.betTotalStake += settlement.totalStake;
-        state.profile.betTotalReturn += settlement.totalPayout;
+        raceBetPayoutTotal += settlement.totalPayout;
+        setActiveBalance(getActiveBalance() + settlement.totalPayout);
+        if (!isMpRoom()) {
+          state.profile.betTotalStake += settlement.totalStake;
+          state.profile.betTotalReturn += settlement.totalPayout;
 
-        state.profile.history.unshift({
-          mode: 'betting',
-          raceLabel: `第${race.raceNumber}場 ${race.venue.shortName} ${race.distance}m`,
-          detail: `共投 ${settlement.tickets.length} 注 (注額 ${fmtMoney(settlement.totalStake)}，派彩 ${fmtMoney(settlement.totalPayout)})`,
-          net: settlement.netProfit
-        });
+          state.profile.history.unshift({
+            mode: 'betting',
+            raceLabel: `第${race.raceNumber}場 ${race.venue.shortName} ${race.distance}m`,
+            detail: `共投 ${settlement.tickets.length} 注 (注額 ${fmtMoney(settlement.totalStake)}，派彩 ${fmtMoney(settlement.totalPayout)})`,
+            net: settlement.netProfit
+          });
+        }
 
         if (settlement.totalPayout > 0 && allUpEval.totalPayout === 0) {
           HKSound.playFanfare(settlement.netProfit >= 500);
@@ -1483,20 +1690,36 @@
           </div>
         `;
       }
+
+      // 聯機下注模式：向房主回報本場贏得總獎金，即時更新房間排行榜！
+      if (isMpRoom()) {
+        HKMultiplayer.reportBetPrize(race.raceNumber, raceBetPayoutTotal, state.mpBalance);
+      }
       state.tickets = [];
     }
 
-    // 更新「進入下一場」按鈕文字 (最後一場改為開啟新賽馬日)
+    // 聯機房間排行榜顯示與「下一場」按鈕控制
+    renderMpResultsCard();
     const isLastRaceOfDay = state.currentRaceIdx + 1 >= state.meeting.races.length;
-    $('btn-next-race').textContent = isLastRaceOfDay
-      ? '🌅 全日完賽・進入下個賽馬日'
-      : `➡️ 進入第 ${state.currentRaceIdx + 2} 場「${state.meeting.races[state.currentRaceIdx + 1].name}」`;
+    const nextBtn = $('btn-next-race');
+    if (isMpGuest()) {
+      nextBtn.disabled = true;
+      nextBtn.classList.add('control-locked');
+      nextBtn.textContent = isLastRaceOfDay
+        ? '⏳ 等待房主揭曉賽日總決賽頒獎台...'
+        : `⏳ 等待房主進入第 ${state.currentRaceIdx + 2} 場...`;
+    } else {
+      nextBtn.disabled = false;
+      nextBtn.classList.remove('control-locked');
+      nextBtn.textContent = isLastRaceOfDay
+        ? (isMpHost() ? '🏆 揭曉賽日聯機總決賽頒獎台！' : '🌅 全日完賽・進入下個賽馬日')
+        : `➡️ 進入第 ${state.currentRaceIdx + 2} 場「${state.meeting.races[state.currentRaceIdx + 1].name}」`;
+    }
 
     state.profile.history = state.profile.history.slice(0, 40);
     saveProfile();
     updateTopbar();
     showView('results');
-    // 畫面顯示後再渲染終點影相照片，確保 Canvas 取得正確寬度
     setTimeout(() => renderCurrentPhotoFinish(), 30);
   }
 
@@ -1595,6 +1818,271 @@
     if (modal) modal.classList.add('hidden');
   }
 
+  // ==================== 4 人聯機系統整合 (PeerJS P2P) ====================
+  function initMultiplayerSystem() {
+    if (typeof HKMultiplayer === 'undefined') return;
+
+    // 載入已存暱稱
+    const savedNick = localStorage.getItem('hk_racing_nickname');
+    const nickEl = $('mp-nickname');
+    if (nickEl) {
+      nickEl.value = savedNick || `馬迷${Math.floor(1000 + Math.random() * 8999)}`;
+    }
+
+    HKMultiplayer.setCallbacks({
+      onStatus: (text, isErr = false) => {
+        const el = $('mp-modal-status');
+        if (el) {
+          el.textContent = text;
+          el.classList.toggle('error', isErr);
+        }
+      },
+      onRoomUpdate: (rm) => {
+        renderMpRoomBar(rm);
+        renderMpResultsCard();
+        if (rm) {
+          state.mode = rm.mode;
+          state.meetingTemplateId = rm.meetingTemplateId;
+          const sel = $('select-meeting');
+          if (sel) sel.value = rm.meetingTemplateId;
+          const me = rm.players.find(p => p.id === HKMultiplayer.getMyId());
+          if (me) {
+            state.mpMyReady = Boolean(me.ready);
+            if (me.mountNum) state.jockeyMountNum = me.mountNum;
+          }
+          updateTopbar();
+          if (state.race) {
+            renderRaceCard();
+            if (state.mode === 'jockey') renderJockeyPanel();
+            else renderBettingPanel();
+          }
+        } else {
+          updateTopbar();
+          if (state.race) {
+            renderMeetingSchedule();
+            renderRaceCard();
+          }
+        }
+      },
+      onMeetingSync: (meeting, currentRaceIdx) => {
+        // 客端收到房主同步的完整 8 場賽程表
+        $('modal-podium').classList.add('hidden');
+        closeReplayModal();
+        state.meeting = meeting;
+        state.meetingTemplateId = meeting.templateId;
+        state.currentRaceIdx = currentRaceIdx || 0;
+        state.viewingRaceIdx = state.currentRaceIdx;
+        state.tickets = [];
+        if (state.currentRaceIdx === 0) {
+          // 全新聯機賽日開始：重置客端對戰籌碼與過關單
+          state.mpBalance = 10000;
+          state.allUpTickets = [];
+          state.allUpDraftLegs = [];
+        }
+        state.mpMyReady = false;
+        const rm = HKMultiplayer.getRoom();
+        if (rm) {
+          state.mode = rm.mode;
+          const me = rm.players.find(p => p.id === HKMultiplayer.getMyId());
+          if (me && me.mountNum) state.jockeyMountNum = me.mountNum;
+        }
+        viewRaceByIndex(state.currentRaceIdx, true);
+        updateTopbar();
+      },
+      onRaceStart: (msg) => {
+        startGuestRace(msg);
+      },
+      onRaceCommentary: (msg, meta) => {
+        $('live-commentary').textContent = msg;
+        if (typeof HKCommentary !== 'undefined' && HKCommentary.isEnabled()) {
+          HKCommentary.speak(msg, {
+            priority: (meta && meta.priority) ?? 2,
+            excitement: (meta && meta.excitement) ?? 0.5
+          });
+        }
+      },
+      onRaceFeedback: (category, ev) => {
+        if (!ev) return;
+        const col = ev.type === 'perfect' ? '#fbbf24' : ev.type === 'good' ? '#4ade80' : '#f87171';
+        showCanvasToast(ev.text, col, category === 'gate' ? 1800 : 1100);
+        if (ev.type === 'perfect') HKSound.playWhip(true);
+        else if (category === 'whip') HKSound.playWhip(false);
+        else HKSound.playClick();
+      },
+      onRaceFinish: (outcome) => {
+        if (state.engine) state.engine.phase = 'finished';
+        HKSound.stopRaceAmbience();
+        setTimeout(() => showResultsScreen(outcome), 1000);
+      },
+      onGuestInput: (pid, inputObj) => {
+        if (state.engine && typeof state.engine.setRemoteInput === 'function') {
+          state.engine.setRemoteInput(pid, inputObj);
+        }
+      },
+      onGuestAction: (pid) => {
+        if (state.engine && typeof state.engine.triggerAction === 'function') {
+          state.engine.triggerAction(pid);
+        }
+      },
+      onDayPodium: (rm) => {
+        showPodiumModal(rm);
+      },
+      onDisconnect: (reason) => {
+        alert(reason || '已中斷聯機連線');
+        $('mp-room-bar').classList.add('hidden');
+        $('modal-podium').classList.add('hidden');
+        $('res-mp-card').classList.add('hidden');
+        updateTopbar();
+        renderMeetingSchedule();
+      }
+    });
+  }
+
+  function checkInviteUrlParam() {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const code = params.get('room');
+      if (code && code.trim().length >= 4) {
+        $('mp-join-code').value = code.trim().toUpperCase();
+        $('modal-mp').classList.remove('hidden');
+        const st = $('mp-modal-status');
+        st.textContent = `已偵測好友邀請房間代碼「${code.trim().toUpperCase()}」，輸入暱稱後按「立即加入房間」！`;
+        st.classList.remove('error');
+      }
+    } catch (_) {}
+  }
+
+  function renderMpRoomBar(rm) {
+    const bar = $('mp-room-bar');
+    if (!rm) {
+      bar.classList.add('hidden');
+      return;
+    }
+    bar.classList.remove('hidden');
+    $('mp-bar-code').textContent = rm.code;
+
+    const modeTxt = rm.mode === 'jockey' ? '🏇 騎師策騎比拼' : '🎫 公眾下注比拼';
+    const lockEl = $('mp-bar-lock');
+    if (rm.locked) {
+      lockEl.textContent = `🔒 ${modeTxt}｜第1場已開跑・設定鎖定至第8場完賽`;
+      lockEl.classList.add('locked');
+    } else if (rm.dayFinished) {
+      lockEl.textContent = `🔓 ${modeTxt}｜全日已完賽・房主可更改模式/賽日`;
+      lockEl.classList.remove('locked');
+    } else {
+      lockEl.textContent = `🔓 ${modeTxt}｜未開跑・房主可自由設定`;
+      lockEl.classList.remove('locked');
+    }
+
+    const readyBtn = $('btn-mp-ready');
+    readyBtn.classList.toggle('hidden', isMpHost() || rm.phase !== 'lobby');
+    if (!isMpHost()) {
+      readyBtn.textContent = state.mpMyReady ? '✅ 已準備 (點擊取消)' : '✅ 我已準備就緒';
+    }
+
+    // 4 位玩家槽位，依賽日獲得總獎金排序
+    const myId = HKMultiplayer.getMyId();
+    const sortedPlayers = [...rm.players].sort((a, b) => b.totalPrize - a.totalPrize);
+    const strip = $('mp-players-strip');
+    const slots = [];
+    for (let i = 0; i < HKMultiplayer.MAX_PLAYERS; i++) {
+      const p = sortedPlayers[i];
+      if (p) {
+        const isMe = p.id === myId;
+        const crown = p.isHost ? '👑 ' : '';
+        const roleSub = rm.mode === 'jockey'
+          ? `座騎 #${p.mountNum || '-'}`
+          : `籌碼 ${fmtMoney(p.balance ?? 10000)}`;
+        const readyTxt = p.ready ? '✅ 已準備' : '⏳ 準備中';
+        slots.push(`
+          <div class="mp-player-card ${isMe ? 'is-me' : ''}">
+            <div class="mp-p-top">
+              <span class="mp-p-name">#${i + 1} ${crown}${p.name}${isMe ? ' (你)' : ''}</span>
+              <span class="mp-p-prize">🏆${fmtMoney(p.totalPrize)}</span>
+            </div>
+            <div class="mp-p-meta">
+              <span>${roleSub}</span>
+              <span>${readyTxt}</span>
+            </div>
+          </div>
+        `);
+      } else {
+        slots.push(`<div class="mp-player-card empty-slot">＋ 等待好友加入 (${rm.players.length}/4)</div>`);
+      }
+    }
+    strip.innerHTML = slots.join('');
+  }
+
+  function renderMpResultsCard() {
+    const card = $('res-mp-card');
+    if (!isMpRoom()) {
+      card.classList.add('hidden');
+      return;
+    }
+    const rm = HKMultiplayer.getRoom();
+    if (!rm) {
+      card.classList.add('hidden');
+      return;
+    }
+    card.classList.remove('hidden');
+    const myId = HKMultiplayer.getMyId();
+    const ranked = [...rm.players].sort((a, b) => b.totalPrize - a.totalPrize);
+    $('res-mp-content').innerHTML = ranked.map((p, idx) => {
+      const medals = ['🥇', '🥈', '🥉', '4️⃣'];
+      const isMe = p.id === myId;
+      return `
+        <div class="ticket-item" style="border-left-color:${idx === 0 ? '#fbbf24' : isMe ? '#38bdf8' : '#475569'}">
+          <div class="ticket-item-meta">
+            <div><strong>${medals[idx] || (idx + 1)} ${p.isHost ? '👑 ' : ''}${p.name}${isMe ? ' (你)' : ''}</strong></div>
+            <div class="ticket-sub">本場獲獎 ${fmtMoney(p.racePrizeDelta || 0)} ｜ 勝場 ${p.wins || 0}</div>
+          </div>
+          <strong style="color:#4ade80;font-family:monospace;font-size:1rem">總獎金 ${fmtMoney(p.totalPrize)}</strong>
+        </div>
+      `;
+    }).join('');
+  }
+
+  function showPodiumModal(rm) {
+    if (!rm) return;
+    HKSound.playFanfare(true);
+    const ranked = [...rm.players].sort((a, b) => b.totalPrize - a.totalPrize);
+    const champ = ranked[0];
+    const medals = ['🥇 總冠軍', '🥈 亞軍', '🥉 季軍', '🏅 第四名'];
+
+    $('podium-winner-title').textContent = champ
+      ? `🎉 賽日總冠軍：${champ.name}（總獎金 ${fmtMoney(champ.totalPrize)}）！`
+      : '賽馬日圓滿結束！';
+    $('podium-subtitle').textContent = `${state.meeting ? state.meeting.name : '本賽日'}（${rm.mode === 'jockey' ? '騎師策騎比拼' : '公眾下注比拼'}）全部 8 場賽事已完成！`;
+
+    const myId = HKMultiplayer.getMyId();
+    $('podium-ranking-list').innerHTML = ranked.map((p, idx) => `
+      <div class="podium-row ${idx === 0 ? 'rank-top1' : ''}">
+        <div>
+          <strong style="font-size:1rem">${medals[idx] || `#${idx + 1}`} ${p.isHost ? '👑 ' : ''}${p.name}${p.id === myId ? ' (你)' : ''}</strong>
+          <div class="muted" style="font-size:0.78rem">勝出／中彩場次：${p.wins || 0} 場${rm.mode === 'betting' ? ` ｜ 剩餘籌碼 ${fmtMoney(p.balance ?? 0)}` : ''}</div>
+        </div>
+        <div class="podium-prize">${fmtMoney(p.totalPrize)}</div>
+      </div>
+    `).join('');
+
+    // 房主顯示解鎖後的新賽日設定區；客端顯示等待房主
+    const hostBox = $('podium-host-controls');
+    const guestWait = $('podium-guest-wait');
+    if (isMpHost()) {
+      hostBox.classList.remove('hidden');
+      guestWait.classList.add('hidden');
+      state.mpPodiumMode = rm.mode;
+      $('podium-mode-betting').classList.toggle('active', state.mpPodiumMode === 'betting');
+      $('podium-mode-jockey').classList.toggle('active', state.mpPodiumMode === 'jockey');
+      $('podium-next-meeting').value = rm.meetingTemplateId;
+    } else {
+      hostBox.classList.add('hidden');
+      guestWait.classList.remove('hidden');
+    }
+
+    $('modal-podium').classList.remove('hidden');
+  }
+
   // ==================== 歷史紀錄彈窗 ====================
   function openHistoryModal() {
     const p = state.profile;
@@ -1631,6 +2119,7 @@
     state.oddsTimer = setInterval(() => {
       const curRace = getCurrentRace();
       if (!$('view-lobby').classList.contains('active')) return;
+      if (isMpRoom()) return; // 聯機模式保持全員賠率一致，避免各端跳動不同步
       if (curRace && curRace.status === 'racing') return;
       if (state.race && state.race.status === 'open') {
         HKData.tickOdds(state.race);
@@ -1650,16 +2139,25 @@
 
   // ==================== 事件綁定 ====================
   function bindEvents() {
-    // 模式切換
+    // 模式切換 (聯機模式：只有房主於第 1 場開跑前或全日結束後可切換！)
     ['betting', 'jockey'].forEach(m => {
       $(`btn-mode-${m}`).addEventListener('click', () => {
         const curRace = getCurrentRace();
         if (curRace && curRace.status === 'racing') return;
+        if (isMpSettingsLocked()) {
+          alert(isMpGuest()
+            ? '遊玩模式由房主統一決定！'
+            : '第 1 場比賽已開跑，遊玩模式已鎖定至全日 8 場賽事完結！');
+          return;
+        }
         HKSound.playClick();
         if (m === 'jockey' && state.tickets.length > 0) {
           refundAllTickets(false);
         }
         state.mode = m;
+        if (isMpHost()) {
+          HKMultiplayer.hostUpdateSettings({ mode: m });
+        }
         updateTopbar();
         if (m === 'jockey' && state.viewingRaceIdx !== state.currentRaceIdx) {
           viewRaceByIndex(state.currentRaceIdx, false);
@@ -1671,19 +2169,187 @@
       });
     });
 
-    // 賽馬日切換 & 重新編排新賽日
+    // 賽馬日切換 & 重新編排新賽日 (聯機模式同樣受第 1 場開跑鎖定保護！)
     $('select-meeting').addEventListener('change', (e) => {
       const curRace = getCurrentRace();
       if (curRace && curRace.status === 'racing') return;
+      if (isMpSettingsLocked()) {
+        e.target.value = state.meetingTemplateId;
+        alert(isMpGuest()
+          ? '賽馬日由房主統一決定！'
+          : '第 1 場比賽已開跑，賽馬日已鎖定至全日 8 場賽事完結！');
+        return;
+      }
       HKSound.playClick();
       startNewMeeting(e.target.value);
+      if (isMpHost()) {
+        state.mpBalance = 10000;
+        HKMultiplayer.hostUpdateSettings({ meetingTemplateId: e.target.value, meeting: state.meeting });
+      }
     });
 
     $('btn-new-race').addEventListener('click', () => {
       const curRace = getCurrentRace();
       if (curRace && curRace.status === 'racing') return;
+      if (isMpSettingsLocked()) {
+        alert(isMpGuest()
+          ? '只有房主可重新編排賽馬日！'
+          : '第 1 場比賽已開跑，賽馬日已鎖定至全日 8 場賽事完結！');
+        return;
+      }
       HKSound.playClick();
       startNewMeeting(state.meetingTemplateId);
+      if (isMpHost()) {
+        state.mpBalance = 10000;
+        HKMultiplayer.hostUpdateSettings({ meetingTemplateId: state.meetingTemplateId, meeting: state.meeting });
+      }
+    });
+
+    // ==================== 聯機房間彈窗與按鈕事件 ====================
+    $('btn-open-mp').addEventListener('click', () => {
+      HKSound.playClick();
+      if (isMpRoom()) {
+        const rm = HKMultiplayer.getRoom();
+        if (rm && rm.dayFinished) {
+          showPodiumModal(rm);
+        } else {
+          $('mp-room-bar').scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+        return;
+      }
+      $('mp-create-meeting').value = state.meetingTemplateId;
+      $('modal-mp').classList.remove('hidden');
+    });
+    $('btn-close-mp').addEventListener('click', () => $('modal-mp').classList.add('hidden'));
+
+    ['mp-pick-betting', 'mp-pick-jockey'].forEach(id => {
+      $(id).addEventListener('click', (e) => {
+        HKSound.playClick();
+        state.mpCreateMode = e.currentTarget.dataset.mpmode;
+        $('mp-pick-betting').classList.toggle('active', state.mpCreateMode === 'betting');
+        $('mp-pick-jockey').classList.toggle('active', state.mpCreateMode === 'jockey');
+      });
+    });
+
+    $('btn-mp-create').addEventListener('click', async () => {
+      const nick = ($('mp-nickname').value || '房主').trim() || '房主';
+      localStorage.setItem('hk_racing_nickname', nick);
+      const tplId = $('mp-create-meeting').value;
+      const mode = state.mpCreateMode;
+      $('btn-mp-create').disabled = true;
+      try {
+        state.mode = mode;
+        state.mpBalance = 10000;
+        state.mpMyReady = true;
+        startNewMeeting(tplId);
+        const rm = await HKMultiplayer.createRoom({
+          playerName: nick,
+          mode,
+          meetingTemplateId: tplId,
+          initialMeeting: state.meeting
+        });
+        const me = rm.players.find(p => p.id === HKMultiplayer.getMyId());
+        if (me && me.mountNum) state.jockeyMountNum = me.mountNum;
+        $('modal-mp').classList.add('hidden');
+        updateTopbar();
+        renderMeetingSchedule();
+        renderRaceCard();
+        renderJockeyPanel();
+        renderBettingPanel();
+        HKSound.playBetConfirm();
+      } catch (err) {
+        const st = $('mp-modal-status');
+        st.textContent = `❌ ${err.message || '建立房間失敗'}`;
+        st.classList.add('error');
+      } finally {
+        $('btn-mp-create').disabled = false;
+      }
+    });
+
+    $('btn-mp-join').addEventListener('click', async () => {
+      const nick = ($('mp-nickname').value || '馬迷').trim() || '馬迷';
+      localStorage.setItem('hk_racing_nickname', nick);
+      const code = $('mp-join-code').value.trim().toUpperCase();
+      $('btn-mp-join').disabled = true;
+      try {
+        state.mpBalance = 10000;
+        state.mpMyReady = false;
+        await HKMultiplayer.joinRoom({ roomCode: code, playerName: nick });
+        $('modal-mp').classList.add('hidden');
+        updateTopbar();
+        HKSound.playBetConfirm();
+      } catch (err) {
+        const st = $('mp-modal-status');
+        st.textContent = `❌ ${err.message || '加入房間失敗'}`;
+        st.classList.add('error');
+      } finally {
+        $('btn-mp-join').disabled = false;
+      }
+    });
+
+    $('btn-mp-copy').addEventListener('click', () => {
+      const rm = HKMultiplayer.getRoom();
+      if (!rm) return;
+      const url = `${window.location.origin}${window.location.pathname}?room=${rm.code}`;
+      const copyTxt = `🏇 一齊玩《香江駿馬》4人聯機賽馬！\n房間代碼：${rm.code}\n點擊直接加入：${url}`;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(copyTxt).then(() => {
+          $('btn-mp-copy').textContent = '✅ 已複製邀請！';
+          setTimeout(() => { $('btn-mp-copy').textContent = '📋 複製邀請'; }, 2000);
+        }).catch(() => prompt('複製以下邀請連結給朋友：', url));
+      } else {
+        prompt('複製以下邀請連結給朋友：', url);
+      }
+    });
+
+    $('btn-mp-ready').addEventListener('click', () => {
+      if (!isMpGuest()) return;
+      HKSound.playClick();
+      state.mpMyReady = !state.mpMyReady;
+      const betCnt = state.tickets.length + state.allUpTickets.filter(x => x.status === 'active').length;
+      HKMultiplayer.setMyReady(state.mpMyReady, betCnt);
+      updateMobileStickyBar();
+    });
+
+    const doLeaveRoom = () => {
+      if (confirm('確定離開目前聯機房間並返回單人模式？')) {
+        HKMultiplayer.leaveRoom(false);
+        $('modal-podium').classList.add('hidden');
+        $('res-mp-card').classList.add('hidden');
+        startNewMeeting(state.meetingTemplateId);
+        updateTopbar();
+      }
+    };
+    $('btn-mp-leave').addEventListener('click', doLeaveRoom);
+    $('btn-podium-leave').addEventListener('click', doLeaveRoom);
+    $('btn-close-podium').addEventListener('click', () => $('modal-podium').classList.add('hidden'));
+    $('btn-podium-close-2').addEventListener('click', () => $('modal-podium').classList.add('hidden'));
+
+    // 頒獎台房主解鎖重新選擇模式與賽馬日
+    ['podium-mode-betting', 'podium-mode-jockey'].forEach(id => {
+      $(id).addEventListener('click', (e) => {
+        HKSound.playClick();
+        state.mpPodiumMode = e.currentTarget.dataset.pmode;
+        $('podium-mode-betting').classList.toggle('active', state.mpPodiumMode === 'betting');
+        $('podium-mode-jockey').classList.toggle('active', state.mpPodiumMode === 'jockey');
+      });
+    });
+
+    $('btn-podium-new-day').addEventListener('click', () => {
+      if (!isMpHost()) return;
+      HKSound.playBetConfirm();
+      const nextTpl = $('podium-next-meeting').value;
+      const nextMode = state.mpPodiumMode;
+      state.mode = nextMode;
+      state.mpBalance = 10000;
+      $('modal-podium').classList.add('hidden');
+      startNewMeeting(nextTpl);
+      HKMultiplayer.hostUpdateSettings({
+        mode: nextMode,
+        meetingTemplateId: nextTpl,
+        meeting: state.meeting
+      });
+      updateTopbar();
     });
 
     // 本日賽程表展開/收合 & 預覽返回本場
@@ -1796,7 +2462,7 @@
         document.querySelectorAll('.stake-chip').forEach(c => c.classList.remove('active'));
         chip.classList.add('active');
         const val = chip.dataset.stake === 'ALL'
-          ? Math.floor(state.profile.balance / 10) * 10
+          ? Math.floor(getActiveBalance() / 10) * 10
           : Number(chip.dataset.stake);
         $('bet-stake-input').value = Math.max(10, val);
         renderBettingPanel();
@@ -1809,7 +2475,13 @@
     // 開始賽事按鈕 & 手機底部快捷列
     $('btn-start-bet-race').addEventListener('click', startRace);
     $('btn-start-jockey-race').addEventListener('click', startRace);
-    $('btn-mobile-start-race').addEventListener('click', startRace);
+    $('btn-mobile-start-race').addEventListener('click', () => {
+      if (isMpGuest()) {
+        $('btn-mp-ready').click();
+      } else {
+        startRace();
+      }
+    });
     $('btn-mobile-scroll-panel').addEventListener('click', () => {
       HKSound.playClick();
       const target = $('lobby-action-panel');
@@ -1949,6 +2621,7 @@
         else if (prop === 'down') { state.engine.input.down = true; $('pad-outer').classList.add('active'); }
         else if (prop === 'hold') { applyPaceMode('hold'); }
         else if (prop === 'urge') { applyPaceMode('urge'); }
+        if (isMpGuest()) HKMultiplayer.sendGuestInput(state.engine.input);
       };
       if (key === 'arrowup' || key === 'w') handleDirKey('top');
       if (key === 'arrowdown' || key === 's') handleDirKey('bottom');
@@ -1969,6 +2642,7 @@
         else if (prop === 'down') { state.engine.input.down = false; $('pad-outer').classList.remove('active'); }
         else if (prop === 'hold' && state.paceMode === 'hold') { applyPaceMode('cruise'); }
         else if (prop === 'urge' && state.paceMode === 'urge') { applyPaceMode('cruise'); }
+        if (isMpGuest()) HKMultiplayer.sendGuestInput(state.engine.input);
       };
       if (key === 'arrowup' || key === 'w') releaseDirKey('top');
       if (key === 'arrowdown' || key === 's') releaseDirKey('bottom');
@@ -1989,6 +2663,7 @@
         state.engine.input.down = !isLeftHalf;
         $('pad-inner').classList.toggle('active', isLeftHalf);
         $('pad-outer').classList.toggle('active', !isLeftHalf);
+        if (isMpGuest()) HKMultiplayer.sendGuestInput(state.engine.input);
       };
 
       const stopSteer = (e) => {
@@ -1997,6 +2672,7 @@
         if (state.engine) {
           state.engine.input.up = false;
           state.engine.input.down = false;
+          if (isMpGuest()) HKMultiplayer.sendGuestInput(state.engine.input);
         }
         $('pad-inner').classList.remove('active');
         $('pad-outer').classList.remove('active');

@@ -828,20 +828,25 @@ const HKRaceRenderer = (() => {
       ctx.lineWidth = Math.max(0.8, 1.2 * s);
       ctx.stroke();
 
-      // 近距離對手編號名牌 (若正阻擋於玩家前方，顯示紅色警示框)
-      if (dz < 44) {
+      // 近距離對手編號名牌 (聯機玩家以青綠高光標示；正阻擋於玩家前方顯示紅色警示框)
+      if (dz < 52 || runner.humanPlayerName) {
         const isBlocking = dz < 4.5 && Math.abs(runner.lane - player.lane) < 0.6;
+        const isRemoteHuman = Boolean(runner.humanPlayerName && !runner.isPlayer);
         const labelY = -64 * s + gallopBob;
-        const fontSize = Math.max(9, Math.min(13, Math.round(9 + (44 - dz) * 0.1)));
+        const fontSize = Math.max(9, Math.min(13, Math.round(9 + Math.max(0, 44 - dz) * 0.1)));
         ctx.font = `bold ${fontSize}px sans-serif`;
-        const text = `${runner.horse.number}號 ${runner.horse.name}`;
+        const text = isRemoteHuman
+          ? `👤 ${runner.humanPlayerName} (#${runner.horse.number})`
+          : `${runner.horse.number}號 ${runner.horse.name}`;
         const tw = ctx.measureText(text).width + 12;
 
-        ctx.fillStyle = isBlocking ? 'rgba(220, 38, 38, 0.92)' : 'rgba(15, 23, 42, 0.78)';
+        ctx.fillStyle = isBlocking
+          ? 'rgba(220, 38, 38, 0.92)'
+          : isRemoteHuman ? 'rgba(6, 95, 70, 0.92)' : 'rgba(15, 23, 42, 0.78)';
         this._roundRect(ctx, -tw * 0.5, labelY - 12, tw, 17, 4);
         ctx.fill();
-        if (isBlocking) {
-          ctx.strokeStyle = '#fef08a';
+        if (isBlocking || isRemoteHuman) {
+          ctx.strokeStyle = isBlocking ? '#fef08a' : '#34d399';
           ctx.lineWidth = 1.5;
           ctx.stroke();
         }
@@ -1629,7 +1634,7 @@ const HKRaceRenderer = (() => {
         ctx.stroke();
       }
 
-      // 11. 頭頂標籤 (玩家 / 投注馬匹 / 編號牌)
+      // 11. 頭頂標籤 (玩家 / 聯機對手 / 投注馬匹 / 編號牌)
       const tagY = -36;
       if (runner.isPlayer) {
         ctx.fillStyle = runner.isBoxed ? '#dc2626' : '#f59e0b';
@@ -1639,6 +1644,16 @@ const HKRaceRenderer = (() => {
         ctx.font = 'bold 10px sans-serif';
         ctx.textAlign = 'center';
         ctx.fillText(`★ ${runner.horse.number} 你`, 0, tagY - 0.5);
+      } else if (runner.humanPlayerName) {
+        const txt = `👤 ${runner.humanPlayerName}`;
+        ctx.font = 'bold 9.5px sans-serif';
+        const tw = Math.max(46, ctx.measureText(txt).width + 10);
+        ctx.fillStyle = 'rgba(16, 185, 129, 0.92)';
+        this._roundRect(ctx, -tw * 0.5, tagY - 11, tw, 15, 4);
+        ctx.fill();
+        ctx.fillStyle = '#062016';
+        ctx.textAlign = 'center';
+        ctx.fillText(txt, 0, tagY - 0.5);
       } else if (runner.isBacked) {
         ctx.fillStyle = 'rgba(245, 158, 11, 0.92)';
         this._roundRect(ctx, -24, tagY - 11, 48, 15, 4);

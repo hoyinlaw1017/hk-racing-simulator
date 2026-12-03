@@ -6,7 +6,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="theme-color" content="#062b21" />
   <title>香江駿馬｜香港賽馬模擬遊戲 (騎師模式 & 公眾下注)</title>
-  <link rel="stylesheet" href="css/style.css?v=6" />
+  <link rel="stylesheet" href="css/style.css?v=7" />
 </head>
 <body>
   <!-- 頂部導覽列 -->
@@ -56,6 +56,7 @@
         <span class="pill-value" id="hud-career">0冠 / 0場</span>
       </div>
 
+      <button id="btn-open-mp" class="btn-icon-text mp-nav-btn" title="建立或加入最多 4 人聯機房間">🌐 聯機</button>
       <button id="btn-history" class="btn-icon-text" title="查看投注及騎師紀錄">📜 紀錄</button>
       <button id="btn-voice-toggle" class="btn-icon-text active-pill" title="開啟/關閉廣東話現場旁述">🎙️ 旁述開</button>
       <button id="btn-sound" class="btn-icon" title="開啟/關閉音效">🔊</button>
@@ -64,6 +65,22 @@
 
   <!-- 主內容區 -->
   <main class="main-container">
+    <!-- ==================== 聯機房間常駐狀態列 (進房後顯示) ==================== -->
+    <div id="mp-room-bar" class="mp-room-bar hidden">
+      <div class="mp-bar-top">
+        <div class="mp-bar-info">
+          <span class="mp-room-badge">🌐 聯機房間 <strong id="mp-bar-code">------</strong></span>
+          <button type="button" id="btn-mp-copy" class="chip-btn" title="複製邀請連結分享給朋友">📋 複製邀請</button>
+          <span id="mp-bar-lock" class="mp-lock-pill">🔓 未開跑・房主可修改設定</span>
+        </div>
+        <div class="mp-bar-actions">
+          <button type="button" id="btn-mp-ready" class="btn-gold btn-sm hidden">✅ 我已準備就緒</button>
+          <button type="button" id="btn-mp-leave" class="btn-danger-outline btn-sm">🚪 離開房間</button>
+        </div>
+      </div>
+      <div class="mp-players-strip" id="mp-players-strip"></div>
+    </div>
+
     <!-- ==================== 1. 賽前大堂 (本日賽程 / 排位表 / 下注 / 選馬) ==================== -->
     <section id="view-lobby" class="view active">
       <!-- 本日香港賽馬會賽程表 (全日 8 場) -->
@@ -517,8 +534,16 @@
           </div>
         </div>
 
-        <!-- 右側：派彩表 / 騎師評分卡 -->
+        <!-- 右側：派彩表 / 騎師評分卡 / 聯機排行榜 -->
         <div class="results-right">
+          <!-- 聯機房間賽日累計總獎金排名 (聯機模式顯示) -->
+          <div id="res-mp-card" class="card hidden">
+            <div class="card-header">
+              <h3>🌐 聯機房間・賽日總獎金排行榜</h3>
+            </div>
+            <div id="res-mp-content" class="mp-results-list"></div>
+          </div>
+
           <!-- 騎師評核卡 (騎師模式顯示) -->
           <div id="res-jockey-card" class="card hidden">
             <div class="card-header">
@@ -629,14 +654,125 @@
     </div>
   </div>
 
-  <!-- 載入模組腳本 -->
-  <script src="js/data.js?v=6"></script>
-  <script src="js/audio.js?v=6"></script>
-  <script src="js/commentary.js?v=6"></script>
-  <script src="js/betting.js?v=6"></script>
-  <script src="js/engine.js?v=6"></script>
-  <script src="js/renderer.js?v=6"></script>
-  <script src="js/replay.js?v=6"></script>
-  <script src="js/app.js?v=6"></script>
+  <!-- 聯機房間建立 / 加入彈窗 (最多 4 人) -->
+  <div id="modal-mp" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-dialog modal-mp-dialog">
+      <div class="modal-header">
+        <h3>🌐 多人聯機模式（最多 4 人同場比拼）</h3>
+        <button id="btn-close-mp" class="btn-icon">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="mp-field-row">
+          <label for="mp-nickname">你的暱稱</label>
+          <input type="text" id="mp-nickname" maxlength="12" placeholder="輸入你的騎師／馬迷名稱" />
+        </div>
+
+        <div class="mp-two-cols">
+          <!-- 建立房間 (房主) -->
+          <div class="mp-box">
+            <h4>👑 建立房間（成為房主）</h4>
+            <p class="mp-box-desc">由房主選定遊玩模式與賽馬日；第 1 場開跑後將鎖定設定直至全日 8 場完賽，以總獲得獎金分勝負！</p>
+            <div class="mp-sub-field">
+              <span>遊玩模式</span>
+              <div class="mp-mode-pick">
+                <button type="button" class="chip-btn active" id="mp-pick-betting" data-mpmode="betting">🎫 公眾下注比拼</button>
+                <button type="button" class="chip-btn" id="mp-pick-jockey" data-mpmode="jockey">🏇 騎師策騎比拼</button>
+              </div>
+            </div>
+            <div class="mp-sub-field">
+              <span>選定賽馬日 (8場)</span>
+              <select id="mp-create-meeting" class="mp-select">
+                <option value="hkir">🇭🇰 沙田・香港國際賽日 (8場)</option>
+                <option value="champions">🏆 沙田・冠軍賽馬日 (8場)</option>
+                <option value="derby">👑 沙田・打吡及三冠日 (8場)</option>
+                <option value="happyvalley">🌃 跑馬地・一月盃夜賽 (8場)</option>
+                <option value="st_random">🎲 沙田・完全隨機賽日 (8場)</option>
+                <option value="hv_random">🎲 跑馬地・完全隨機夜賽 (8場)</option>
+              </select>
+            </div>
+            <button type="button" id="btn-mp-create" class="btn-gold btn-block">🚀 建立 4 人聯機房間</button>
+          </div>
+
+          <!-- 加入房間 (玩家) -->
+          <div class="mp-box">
+            <h4>🔗 加入好友房間</h4>
+            <p class="mp-box-desc">輸入房主提供的 6 位房間代碼（或直接點開邀請連結），即可連線同場對決！</p>
+            <div class="mp-sub-field">
+              <span>6 位房間代碼</span>
+              <input type="text" id="mp-join-code" maxlength="8" placeholder="例如：HK8K3P" style="text-transform:uppercase;letter-spacing:2px;font-weight:900;font-family:monospace" />
+            </div>
+            <button type="button" id="btn-mp-join" class="btn-primary btn-block" style="margin-top:auto">🔗 立即加入房間</button>
+          </div>
+        </div>
+
+        <div id="mp-modal-status" class="mp-status-bar">準備就緒（採用 P2P 直連，無需登入或額外費用）</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 全日聯機總決賽頒獎台彈窗 (8 場結束後顯示，並解鎖房主設定) -->
+  <div id="modal-podium" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-dialog modal-mp-dialog">
+      <div class="modal-header">
+        <h3>🏆 賽馬日聯機總決賽・總獎金排行榜</h3>
+        <button id="btn-close-podium" class="btn-icon">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="podium-banner" id="podium-banner">
+          <div class="podium-trophy">🏆</div>
+          <h4 id="podium-winner-title">賽日總冠軍誕生！</h4>
+          <p id="podium-subtitle" class="muted">本賽日 8 場賽事已全部完結</p>
+        </div>
+
+        <div id="podium-ranking-list" class="podium-list"></div>
+
+        <!-- 房主解鎖重新設定區 -->
+        <div id="podium-host-controls" class="mp-box hidden">
+          <h4>🔓 設定已解鎖！房主可選擇下一賽馬日與模式</h4>
+          <div class="mp-two-cols" style="margin-top:8px">
+            <div class="mp-sub-field">
+              <span>下個賽日遊玩模式</span>
+              <div class="mp-mode-pick">
+                <button type="button" class="chip-btn active" id="podium-mode-betting" data-pmode="betting">🎫 下注比拼</button>
+                <button type="button" class="chip-btn" id="podium-mode-jockey" data-pmode="jockey">🏇 騎師比拼</button>
+              </div>
+            </div>
+            <div class="mp-sub-field">
+              <span>下個賽馬日</span>
+              <select id="podium-next-meeting" class="mp-select">
+                <option value="hkir">🇭🇰 沙田・香港國際賽日</option>
+                <option value="champions">🏆 沙田・冠軍賽馬日</option>
+                <option value="derby">👑 沙田・打吡及三冠日</option>
+                <option value="happyvalley">🌃 跑馬地・一月盃夜賽</option>
+                <option value="st_random">🎲 沙田・完全隨機賽日</option>
+                <option value="hv_random">🎲 跑馬地・完全隨機夜賽</option>
+              </select>
+            </div>
+          </div>
+          <button type="button" id="btn-podium-new-day" class="btn-gold btn-lg btn-block" style="margin-top:10px">🌅 展開全新聯機賽馬日！</button>
+        </div>
+
+        <div id="podium-guest-wait" class="empty-tip hidden">
+          🔓 本賽日已完結，設定已解鎖。正在等待房主選定下一個賽馬日及遊玩模式...
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-podium-leave" class="btn-danger-outline">🚪 離開聯機房間</button>
+        <button id="btn-podium-close-2" class="btn-secondary">檢視最後一場賽果</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 載入 PeerJS (WebRTC P2P 聯機) 與遊戲模組 -->
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js" onerror="var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js';document.head.appendChild(s);"></script>
+  <script src="js/data.js?v=7"></script>
+  <script src="js/audio.js?v=7"></script>
+  <script src="js/commentary.js?v=7"></script>
+  <script src="js/betting.js?v=7"></script>
+  <script src="js/engine.js?v=7"></script>
+  <script src="js/renderer.js?v=7"></script>
+  <script src="js/replay.js?v=7"></script>
+  <script src="js/multiplayer.js?v=7"></script>
+  <script src="js/app.js?v=7"></script>
 </body>
 </html>
