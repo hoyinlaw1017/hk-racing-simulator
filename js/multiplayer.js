@@ -1,26 +1,34 @@
 // ============================================================
-// 香江駿馬 - 4 人聯機房間與即時同步引擎 (js/multiplayer.js)
-// 採用 PeerJS (WebRTC P2P DataChannel) 房主權威架構，無需付費伺服器：
-// - 最多 4 人同房（1 房主 + 最多 3 位玩家）
-// - 支援「公眾下注比拼」與「騎師同場策騎比拼」
-// - 房主於第 1 場開跑前可設定模式與賽馬日；第 1 場開跑後鎖定至全日 8 場完賽
-// - 完整記錄賽日獲得總獎金並於全日結束進行頒獎台排名比拼
+// 香江駿馬 - 4 人跨裝置實時聯機引擎 (js/multiplayer.js)
+// 採用 WSS MQTT 雲端實時通道 (EMQX / HiveMQ 雙通道備援)
+// 完全免受手機 4G/5G CGNAT、Wi-Fi 防火牆或 WebRTC NAT 穿透失敗影響，
+// 跨手機／電腦／不同網絡皆可秒連，最多 4 人同房比拼！
 // ============================================================
 
 const HKMultiplayer = (() => {
   const MAX_PLAYERS = 4;
-  const ROOM_PREFIX = 'hkracing26-';
+  const TOPIC_ROOT = 'hkracing26/v8';
   const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
-  let peer = null;
+  // 雙免費公開 WSS MQTT 通道 (首字元 E = EMQX, H = HiveMQ，確保房主與好友必連同一節點)
+  const BROKERS = {
+    E: { name: 'EMQX WSS',   url: 'wss://broker.emqx.io:8084/mqtt' },
+    H: { name: 'HiveMQ WSS', url: 'wss://broker.hivemq.com:8884/mqtt' }
+  };
+
+  let client = null;
   let role = null; // 'host' | 'guest' | null
   let myId = null;
   let myName = '馬迷';
-  let hostConn = null;        // Guest 用：連線至房主
-  let guestConns = new Map(); // Host 用：peerId -> DataConnection
+  let roomCode = null;
   let room = null;
-  let remoteProxy = null;     // Guest 賽中 60fps 渲染插值代理
+  let remoteProxy = null;
   let lastBroadcastMs = 0;
+
+  let heartbeatTimer = null;
+  let helloRetryTimer = null;
+  let guestLastSeen = new Map(); // playerId -> timestamp
+  let hostLastSeen = 0;
 
   let callbacks = {
     onStatus: () => {},
@@ -41,12 +49,25 @@ const HKMultiplayer = (() => {
     callbacks = { ...callbacks, ...cbs };
   }
 
-  function generateRoomCode() {
-    let s = '';
-    for (let i = 0; i < 6; i++) {
+  function randomId(prefix) {
+    return prefix + '_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+  }
+
+  function generateRoomCode(brokerKey) {
+    let s = brokerKey; // 首字元標記通道 (E 或 H)
+    for (let i = 0; i < 5; i++) {
       s += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)];
     }
     return s;
+  }
+
+  function getTopics(code) {
+    const base = `${TOPIC_ROOT}/${code}`;
+    return {
+      toHost: `${base}/to_host`,
+      toAll: `${base}/to_all`,
+      toPlayer: (pid) => `${base}/to_p/${pid}`
+    };
   }
 
   function isInRoom() { return Boolean(room && role); }
@@ -56,345 +77,443 @@ const HKMultiplayer = (() => {
   function getMyId() { return myId; }
   function getRemoteProxy() { return remoteProxy; }
 
-  function isPeerJsReady() {
-    return typeof window !== 'undefined' && typeof window.Peer !== 'undefined';
+  function isMqttReady() {
+    return typeof window !== 'undefined' && typeof window.mqtt !== 'undefined' && typeof window.mqtt.connect === 'function';
   }
 
-  function _send(conn, msg) {
-    if (conn && conn.open) {
-      try { conn.send(msg); } catch (_) {}
-    }
+  function _publish(topic, payload) {
+    if (!client || !client.connected) return;
+    try {
+      client.publish(topic, JSON.stringify(payload), { qos: 0, retain: false });
+    } catch (_) {}
   }
 
   function _broadcast(msg) {
-    if (role !== 'host') return;
-    guestConns.forEach(conn => _send(conn, msg));
+    if (role !== 'host' || !roomCode) return;
+    _publish(getTopics(roomCode).toAll, msg);
   }
 
   function _sendToPlayer(playerId, msg) {
-    if (role !== 'host') return;
-    const conn = guestConns.get(playerId);
-    if (conn) _send(conn, msg);
+    if (role !== 'host' || !roomCode) return;
+    _publish(getTopics(roomCode).toPlayer(playerId), msg);
+  }
+
+  function _sendToHost(msg) {
+    if (role !== 'guest' || !roomCode) return;
+    _publish(getTopics(roomCode).toHost, { ...msg, from: myId });
+  }
+
+  function _cleanRoomForWire(r) {
+    if (!r) return null;
+    const { _meetingRef, ...wire } = r;
+    return wire;
   }
 
   function _syncRoomToAll() {
     if (role === 'host' && room) {
-      _broadcast({ type: 'room_state', room });
+      const wireRoom = _cleanRoomForWire(room);
+      _broadcast({ type: 'room_state', room: wireRoom });
       callbacks.onRoomUpdate(room);
     }
   }
 
-  // ==================== 建立 4 人聯機房間 (房主) ====================
-  function createRoom({ playerName, mode, meetingTemplateId, initialMeeting }) {
+  // 連線至指定 WSS Broker (含逾時保護)
+  function _connectBroker(brokerKey) {
     return new Promise((resolve, reject) => {
-      if (!isPeerJsReady()) {
-        reject(new Error('聯機模組 (PeerJS) 載入失敗，請檢查網絡後重新整理。'));
-        return;
-      }
-      leaveRoom(true);
-
-      myName = (playerName || '房主').trim().slice(0, 12) || '房主';
-      const code = generateRoomCode();
-      const peerId = ROOM_PREFIX + code;
-
-      callbacks.onStatus('正在建立聯機房間...');
+      const info = BROKERS[brokerKey] || BROKERS.E;
+      let done = false;
+      const cid = randomId('hkr');
+      let c = null;
       try {
-        peer = new window.Peer(peerId, {
-          debug: 0,
-          config: {
-            iceServers: [
-              { urls: 'stun:stun.l.google.com:19302' },
-              { urls: 'stun:stun1.l.google.com:19302' }
-            ]
-          }
+        c = window.mqtt.connect(info.url, {
+          clientId: cid,
+          clean: true,
+          connectTimeout: 8000,
+          reconnectPeriod: 2000,
+          keepalive: 30
         });
-      } catch (err) {
-        reject(err);
+      } catch (e) {
+        reject(e);
         return;
       }
 
-      const timeout = setTimeout(() => {
-        reject(new Error('建立房間逾時，請稍後再試。'));
-        leaveRoom(true);
-      }, 15000);
+      const timer = setTimeout(() => {
+        if (!done) {
+          done = true;
+          try { c.end(true); } catch (_) {}
+          reject(new Error(`連線 ${info.name} 逾時`));
+        }
+      }, 8500);
 
-      peer.on('open', (id) => {
-        clearTimeout(timeout);
-        role = 'host';
-        myId = id;
-        room = {
-          code,
-          hostId: id,
-          mode: mode || 'betting',
-          meetingTemplateId: meetingTemplateId || 'hkir',
-          locked: false,
-          dayFinished: false,
-          currentRaceIdx: 0,
-          phase: 'lobby',
-          players: [
-            {
-              id,
-              name: myName,
-              isHost: true,
-              ready: true,
-              mountNum: initialMeeting ? (initialMeeting.races[0].tipsterPicks[0] || 1) : 1,
-              betCount: 0,
-              totalPrize: 0,
-              racePrizeDelta: 0,
-              wins: 0,
-              balance: 10000
-            }
-          ]
-        };
-        room._meetingRef = initialMeeting || null;
-        callbacks.onStatus(`房間 ${code} 已開啟（最多 4 人）`);
-        callbacks.onRoomUpdate(room);
-        resolve(room);
+      c.once('connect', () => {
+        if (!done) {
+          done = true;
+          clearTimeout(timer);
+          resolve({ client: c, brokerKey, clientId: cid });
+        }
       });
 
-      peer.on('connection', (conn) => {
-        _handleIncomingGuest(conn);
-      });
-
-      peer.on('error', (err) => {
-        clearTimeout(timeout);
-        if (!role) {
-          reject(new Error(`連線錯誤：${err.type || err.message}`));
-          leaveRoom(true);
-        } else {
-          callbacks.onStatus(`聯機訊號提示：${err.type || '網絡波動'}`);
+      c.once('error', (err) => {
+        if (!done) {
+          done = true;
+          clearTimeout(timer);
+          try { c.end(true); } catch (_) {}
+          reject(err || new Error('通道連線錯誤'));
         }
       });
     });
   }
 
-  function _handleIncomingGuest(conn) {
-    conn.on('open', () => {
-      // 等待 guest 發送 hello
-    });
+  async function _connectHostWithFallback() {
+    try {
+      return await _connectBroker('E');
+    } catch (_) {
+      callbacks.onStatus('主通道繁忙，正自動切換至備援通道...');
+      return await _connectBroker('H');
+    }
+  }
 
-    conn.on('data', (msg) => {
-      if (!msg || typeof msg !== 'object' || !room) return;
-      const pid = conn.peer;
+  // ==================== 建立 4 人聯機房間 (房主) ====================
+  async function createRoom({ playerName, mode, meetingTemplateId, initialMeeting }) {
+    if (!isMqttReady()) {
+      throw new Error('聯機模組 (MQTT) 載入失敗，請檢查網絡並重新整理頁面。');
+    }
+    leaveRoom(true);
 
-      if (msg.type === 'hello') {
-        // 檢查人數上限 (最多 4 人) 與 賽日是否已鎖定開跑
-        if (room.players.length >= MAX_PLAYERS) {
-          _send(conn, { type: 'reject', reason: '房間已滿（最多 4 人）！' });
-          setTimeout(() => { try { conn.close(); } catch (_) {} }, 300);
-          return;
-        }
-        if (room.locked) {
-          _send(conn, { type: 'reject', reason: '該房間賽日已開跑並鎖定，請等待本賽日 8 場賽事完結後再加入！' });
-          setTimeout(() => { try { conn.close(); } catch (_) {} }, 300);
-          return;
-        }
+    myName = (playerName || '房主').trim().slice(0, 12) || '房主';
+    callbacks.onStatus('正在連線至雲端實時房間通道...');
 
-        guestConns.set(pid, conn);
-        const takenMounts = new Set(room.players.map(p => p.mountNum));
-        let defaultMount = 1;
-        while (takenMounts.has(defaultMount) && defaultMount < 12) defaultMount++;
+    const conn = await _connectHostWithFallback();
+    client = conn.client;
+    role = 'host';
+    myId = conn.clientId;
+    roomCode = generateRoomCode(conn.brokerKey);
+    const topics = getTopics(roomCode);
 
-        room.players.push({
-          id: pid,
-          name: (msg.name || '玩家').trim().slice(0, 12) || '玩家',
-          isHost: false,
-          ready: false,
-          mountNum: defaultMount,
+    room = {
+      code: roomCode,
+      hostId: myId,
+      mode: mode || 'betting',
+      meetingTemplateId: meetingTemplateId || 'hkir',
+      locked: false,
+      dayFinished: false,
+      currentRaceIdx: 0,
+      phase: 'lobby',
+      players: [
+        {
+          id: myId,
+          name: myName,
+          isHost: true,
+          ready: true,
+          mountNum: initialMeeting ? (initialMeeting.races[0].tipsterPicks[0] || 1) : 1,
           betCount: 0,
           totalPrize: 0,
           racePrizeDelta: 0,
           wins: 0,
           balance: 10000
-        });
+        }
+      ],
+      _meetingRef: initialMeeting || null
+    };
 
-        // 同步完整賽馬日排位表 + 房間狀態給新加入玩家
+    await new Promise((resolve, reject) => {
+      client.subscribe(topics.toHost, { qos: 0 }, (err) => {
+        if (err) reject(err);
+        else resolve();
+      });
+    });
+
+    client.on('message', (topic, buf) => {
+      if (topic !== topics.toHost || !room) return;
+      let msg = null;
+      try { msg = JSON.parse(buf.toString()); } catch (_) { return; }
+      if (!msg || !msg.from) return;
+      _handleHostMessage(msg);
+    });
+
+    // 定期廣播心跳 + 清理長時間無回應的離線客端 (30秒逾時)
+    heartbeatTimer = setInterval(() => {
+      if (role !== 'host' || !room) return;
+      _broadcast({ type: 'hb', ts: Date.now() });
+      const now = Date.now();
+      let changed = false;
+      room.players = room.players.filter(p => {
+        if (p.isHost) return true;
+        const last = guestLastSeen.get(p.id) || now;
+        if (now - last > 30000) {
+          guestLastSeen.delete(p.id);
+          changed = true;
+          return false;
+        }
+        return true;
+      });
+      if (changed) _syncRoomToAll();
+    }, 4000);
+
+    callbacks.onStatus(`房間 ${roomCode} 已開啟（${BROKERS[conn.brokerKey].name}，跨網絡秒連）`);
+    callbacks.onRoomUpdate(room);
+    return room;
+  }
+
+  function _handleHostMessage(msg) {
+    const pid = msg.from;
+    guestLastSeen.set(pid, Date.now());
+
+    if (msg.type === 'hb') return;
+
+    if (msg.type === 'bye') {
+      guestLastSeen.delete(pid);
+      const before = room.players.length;
+      room.players = room.players.filter(p => p.id !== pid);
+      if (room.players.length !== before) _syncRoomToAll();
+      return;
+    }
+
+    if (msg.type === 'hello') {
+      // 若同一玩家重送 hello，直接重送狀態即可
+      const existing = room.players.find(p => p.id === pid);
+      if (existing) {
         if (room._meetingRef) {
-          _send(conn, {
+          _sendToPlayer(pid, {
             type: 'meeting_sync',
             meeting: room._meetingRef,
             currentRaceIdx: room.currentRaceIdx
           });
         }
-        _syncRoomToAll();
+        _sendToPlayer(pid, { type: 'room_state', room: _cleanRoomForWire(room) });
         return;
       }
 
-      const player = room.players.find(p => p.id === pid);
-      if (!player) return;
+      if (room.players.length >= MAX_PLAYERS) {
+        _sendToPlayer(pid, { type: 'reject', reason: '房間已滿（最多 4 人）！' });
+        return;
+      }
+      if (room.locked) {
+        _sendToPlayer(pid, { type: 'reject', reason: '該房間賽日已開跑並鎖定，請等待本賽日 8 場賽事完結後再加入！' });
+        return;
+      }
 
-      if (msg.type === 'set_ready') {
-        player.ready = Boolean(msg.ready);
-        if (typeof msg.betCount === 'number') player.betCount = msg.betCount;
-        _syncRoomToAll();
-      } else if (msg.type === 'pick_mount') {
-        const num = Number(msg.horseNum);
-        const alreadyTaken = room.players.some(p => p.id !== pid && p.mountNum === num);
-        if (alreadyTaken) {
-          _send(conn, { type: 'mount_rejected', reason: `${num}號馬已被其他玩家揀選，請改選另一匹座騎！` });
-        } else {
-          player.mountNum = num;
-          _syncRoomToAll();
-        }
-      } else if (msg.type === 'jockey_input') {
-        callbacks.onGuestInput(pid, msg.input);
-      } else if (msg.type === 'jockey_action') {
-        callbacks.onGuestAction(pid);
-      } else if (msg.type === 'report_bet_prize') {
-        const delta = Math.max(0, Math.round(Number(msg.prizeWon) || 0));
-        player.racePrizeDelta = delta;
-        player.totalPrize += delta;
-        if (delta > 0) player.wins++;
-        if (typeof msg.balance === 'number') player.balance = msg.balance;
+      const takenMounts = new Set(room.players.map(p => p.mountNum));
+      let defaultMount = 1;
+      while (takenMounts.has(defaultMount) && defaultMount < 12) defaultMount++;
+
+      room.players.push({
+        id: pid,
+        name: (msg.name || '玩家').trim().slice(0, 12) || '玩家',
+        isHost: false,
+        ready: false,
+        mountNum: defaultMount,
+        betCount: 0,
+        totalPrize: 0,
+        racePrizeDelta: 0,
+        wins: 0,
+        balance: 10000
+      });
+
+      if (room._meetingRef) {
+        _sendToPlayer(pid, {
+          type: 'meeting_sync',
+          meeting: room._meetingRef,
+          currentRaceIdx: room.currentRaceIdx
+        });
+      }
+      _syncRoomToAll();
+      return;
+    }
+
+    const player = room.players.find(p => p.id === pid);
+    if (!player) return;
+
+    if (msg.type === 'set_ready') {
+      player.ready = Boolean(msg.ready);
+      if (typeof msg.betCount === 'number') player.betCount = msg.betCount;
+      _syncRoomToAll();
+    } else if (msg.type === 'pick_mount') {
+      const num = Number(msg.horseNum);
+      const alreadyTaken = room.players.some(p => p.id !== pid && p.mountNum === num);
+      if (alreadyTaken) {
+        _sendToPlayer(pid, { type: 'mount_rejected', reason: `${num}號馬已被其他玩家揀選，請改選另一匹座騎！` });
+      } else {
+        player.mountNum = num;
         _syncRoomToAll();
       }
-    });
-
-    conn.on('close', () => {
-      const pid = conn.peer;
-      guestConns.delete(pid);
-      if (room) {
-        room.players = room.players.filter(p => p.id !== pid);
-        _syncRoomToAll();
-      }
-    });
+    } else if (msg.type === 'jockey_input') {
+      callbacks.onGuestInput(pid, msg.input);
+    } else if (msg.type === 'jockey_action') {
+      callbacks.onGuestAction(pid);
+    } else if (msg.type === 'report_bet_prize') {
+      const delta = Math.max(0, Math.round(Number(msg.prizeWon) || 0));
+      player.racePrizeDelta = delta;
+      player.totalPrize += delta;
+      if (delta > 0) player.wins++;
+      if (typeof msg.balance === 'number') player.balance = msg.balance;
+      _syncRoomToAll();
+    }
   }
 
-  // ==================== 加入聯機房間 (玩家) ====================
-  function joinRoom({ roomCode, playerName }) {
+  // ==================== 加入聯機房間 (客端玩家) ====================
+  async function joinRoom({ roomCode: inputCode, playerName }) {
+    if (!isMqttReady()) {
+      throw new Error('聯機模組 (MQTT) 載入失敗，請檢查網絡並重新整理頁面。');
+    }
+    const cleanCode = (inputCode || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (cleanCode.length < 5) {
+      throw new Error('請輸入正確的 6 位房間代碼！');
+    }
+    leaveRoom(true);
+
+    myName = (playerName || '馬迷').trim().slice(0, 12) || '馬迷';
+    const brokerKey = BROKERS[cleanCode[0]] ? cleanCode[0] : 'E';
+    callbacks.onStatus(`正在透過 ${BROKERS[brokerKey].name} 連線房間 ${cleanCode}...`);
+
+    const conn = await _connectBroker(brokerKey);
+    client = conn.client;
+    role = 'guest';
+    myId = conn.clientId;
+    roomCode = cleanCode;
+    hostLastSeen = Date.now();
+
+    const topics = getTopics(roomCode);
+    const myTopic = topics.toPlayer(myId);
+
+    await new Promise((resolve, reject) => {
+      client.subscribe([topics.toAll, myTopic], { qos: 0 }, (err) => {
+        if (err) reject(err);
+        else resolve();
+      });
+    });
+
     return new Promise((resolve, reject) => {
-      if (!isPeerJsReady()) {
-        reject(new Error('聯機模組 (PeerJS) 載入失敗，請檢查網絡後重新整理。'));
-        return;
-      }
-      const cleanCode = (roomCode || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-      if (cleanCode.length < 4) {
-        reject(new Error('請輸入正確的 6 位房間代碼！'));
-        return;
-      }
-      leaveRoom(true);
-
-      myName = (playerName || '馬迷').trim().slice(0, 12) || '馬迷';
-      const targetPeerId = ROOM_PREFIX + cleanCode;
-      callbacks.onStatus(`正在連線至房間 ${cleanCode}...`);
-
-      try {
-        peer = new window.Peer(undefined, {
-          debug: 0,
-          config: {
-            iceServers: [
-              { urls: 'stun:stun.l.google.com:19302' },
-              { urls: 'stun:stun1.l.google.com:19302' }
-            ]
-          }
-        });
-      } catch (err) {
-        reject(err);
-        return;
-      }
-
       let settled = false;
-      const timeout = setTimeout(() => {
+
+      const finishReject = (message) => {
         if (!settled) {
           settled = true;
-          reject(new Error('找不到該房間或連線逾時，請確認房間代碼及房主是否在線。'));
+          clearInterval(helloRetryTimer);
+          clearTimeout(joinTimeout);
           leaveRoom(true);
+          reject(new Error(message));
         }
-      }, 15000);
+      };
 
-      peer.on('open', (id) => {
-        myId = id;
-        role = 'guest';
-        hostConn = peer.connect(targetPeerId, { reliable: true });
+      const joinTimeout = setTimeout(() => {
+        finishReject(`找不到房間「${cleanCode}」或房主暫不在線，請確認房號及房主已開啟房間（並重新整理至最新版 v8）。`);
+      }, 11000);
 
-        hostConn.on('open', () => {
-          _send(hostConn, { type: 'hello', name: myName });
-        });
+      client.on('message', (topic, buf) => {
+        if (topic !== topics.toAll && topic !== myTopic) return;
+        let msg = null;
+        try { msg = JSON.parse(buf.toString()); } catch (_) { return; }
+        if (!msg || typeof msg !== 'object') return;
+        hostLastSeen = Date.now();
 
-        hostConn.on('data', (msg) => {
-          if (!msg || typeof msg !== 'object') return;
-          if (msg.type === 'reject') {
-            if (!settled) {
-              settled = true;
-              clearTimeout(timeout);
-              reject(new Error(msg.reason || '無法加入房間'));
-            }
-            leaveRoom(true);
-            return;
-          }
-          if (msg.type === 'room_state') {
-            room = msg.room;
-            if (!settled) {
-              settled = true;
-              clearTimeout(timeout);
-              callbacks.onStatus(`已加入房間 ${room.code}`);
-              resolve(room);
-            }
-            callbacks.onRoomUpdate(room);
-          } else if (msg.type === 'meeting_sync') {
-            callbacks.onMeetingSync(msg.meeting, msg.currentRaceIdx);
-          } else if (msg.type === 'mount_rejected') {
-            alert(msg.reason);
-          } else if (msg.type === 'race_start') {
-            callbacks.onRaceStart(msg);
-          } else if (msg.type === 'race_frame') {
-            if (remoteProxy) remoteProxy.applySnapshot(msg.snap);
-            callbacks.onRaceFrame(msg.snap);
-          } else if (msg.type === 'race_commentary') {
-            callbacks.onRaceCommentary(msg.msg, msg.meta);
-          } else if (msg.type === 'race_feedback') {
-            callbacks.onRaceFeedback(msg.category, msg.ev);
-          } else if (msg.type === 'race_finish') {
-            room = msg.room;
-            callbacks.onRoomUpdate(room);
-            callbacks.onRaceFinish(msg.outcome);
-          } else if (msg.type === 'day_podium') {
-            room = msg.room;
-            callbacks.onRoomUpdate(room);
-            callbacks.onDayPodium(room);
-          }
-        });
+        if (msg.type === 'hb') return;
 
-        hostConn.on('close', () => {
+        if (msg.type === 'host_bye') {
+          callbacks.onDisconnect('房主已關閉房間，已返回單人模式。');
+          leaveRoom(true);
+          return;
+        }
+
+        if (msg.type === 'reject') {
+          finishReject(msg.reason || '無法加入該房間');
+          return;
+        }
+
+        if (msg.type === 'room_state') {
+          room = msg.room;
           if (!settled) {
             settled = true;
-            clearTimeout(timeout);
-            reject(new Error('與房主連線中斷'));
-          } else {
-            callbacks.onDisconnect('房主已關閉房間或斷線，已返回單人模式。');
+            clearInterval(helloRetryTimer);
+            clearTimeout(joinTimeout);
+            callbacks.onStatus(`✅ 已成功加入房間 ${room.code}`);
+            resolve(room);
           }
-          leaveRoom(true);
-        });
-      });
-
-      peer.on('error', (err) => {
-        if (!settled) {
-          settled = true;
-          clearTimeout(timeout);
-          const hint = err.type === 'peer-unavailable'
-            ? `找不到房間代碼「${cleanCode}」，請確認房主已建立房間。`
-            : `連線失敗：${err.type || err.message}`;
-          reject(new Error(hint));
-          leaveRoom(true);
+          callbacks.onRoomUpdate(room);
+        } else if (msg.type === 'meeting_sync') {
+          callbacks.onMeetingSync(msg.meeting, msg.currentRaceIdx);
+        } else if (msg.type === 'mount_rejected') {
+          alert(msg.reason);
+        } else if (msg.type === 'race_start') {
+          callbacks.onRaceStart(msg);
+        } else if (msg.type === 'race_frame') {
+          if (remoteProxy) remoteProxy.applySnapshot(msg.snap);
+          callbacks.onRaceFrame(msg.snap);
+        } else if (msg.type === 'race_commentary') {
+          if (remoteProxy) remoteProxy.recordCommentary(msg.msg);
+          callbacks.onRaceCommentary(msg.msg, msg.meta);
+        } else if (msg.type === 'race_feedback') {
+          callbacks.onRaceFeedback(msg.category, msg.ev);
+        } else if (msg.type === 'race_finish') {
+          room = msg.room;
+          // 將客端本地錄製的重播影格補進 outcome，減少聯機封包體積同時保留完整 60fps 重播！
+          const fullOutcome = { ...msg.outcome };
+          if (!fullOutcome.replayData && remoteProxy) {
+            fullOutcome.replayData = remoteProxy.exportLocalReplayData(msg.outcome.results);
+          }
+          callbacks.onRoomUpdate(room);
+          callbacks.onRaceFinish(fullOutcome);
+        } else if (msg.type === 'day_podium') {
+          room = msg.room;
+          callbacks.onRoomUpdate(room);
+          callbacks.onDayPodium(room);
         }
       });
+
+      // 立即發送 hello，並在未收到房主回覆前每 1.3 秒重試一次
+      _sendToHost({ type: 'hello', name: myName });
+      helloRetryTimer = setInterval(() => {
+        if (!settled && role === 'guest') {
+          _sendToHost({ type: 'hello', name: myName });
+        }
+      }, 1300);
+
+      // 定期回報心跳給房主
+      heartbeatTimer = setInterval(() => {
+        if (role !== 'guest' || !room) return;
+        _sendToHost({ type: 'hb' });
+        if (Date.now() - hostLastSeen > 35000) {
+          callbacks.onDisconnect('與房主連線逾時，已返回單人模式。');
+          leaveRoom(true);
+        }
+      }, 4000);
     });
   }
 
   function leaveRoom(silent = false) {
-    guestConns.forEach(c => { try { c.close(); } catch (_) {} });
-    guestConns.clear();
-    if (hostConn) { try { hostConn.close(); } catch (_) {} hostConn = null; }
-    if (peer) { try { peer.destroy(); } catch (_) {} peer = null; }
+    if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
+    if (helloRetryTimer) { clearInterval(helloRetryTimer); helloRetryTimer = null; }
+    if (client && client.connected && roomCode) {
+      if (role === 'host') {
+        _broadcast({ type: 'host_bye' });
+      } else if (role === 'guest') {
+        _sendToHost({ type: 'bye' });
+      }
+    }
+    if (client) {
+      try { client.end(true); } catch (_) {}
+      client = null;
+    }
+    guestLastSeen.clear();
     role = null;
     myId = null;
+    roomCode = null;
     room = null;
     remoteProxy = null;
     if (!silent) callbacks.onRoomUpdate(null);
   }
 
+  // 關閉瀏覽器分頁時主動通知同房玩家
+  if (typeof window !== 'undefined') {
+    window.addEventListener('beforeunload', () => {
+      if (client && client.connected && roomCode) {
+        if (role === 'host') _broadcast({ type: 'host_bye' });
+        else if (role === 'guest') _sendToHost({ type: 'bye' });
+      }
+    });
+  }
+
   // ==================== 房主操作 API ====================
-  // 房主變更模式或賽馬日 (僅於第 1 場開跑前、或全日 8 場完賽解鎖後允許!)
   function hostUpdateSettings({ mode, meetingTemplateId, meeting }) {
     if (role !== 'host' || !room) return false;
     if (room.locked) return false; // 嚴格鎖定保護！
@@ -406,7 +525,6 @@ const HKMultiplayer = (() => {
       room.currentRaceIdx = 0;
       room.dayFinished = false;
       room.phase = 'lobby';
-      // 重置所有玩家賽日分數與座騎
       const used = new Set();
       room.players.forEach((p, i) => {
         p.totalPrize = 0;
@@ -426,14 +544,12 @@ const HKMultiplayer = (() => {
     return true;
   }
 
-  // 房主啟動本場賽事 (一旦第 1 場開跑即永久鎖定設定直至全日 8 場完賽！)
   function hostStartRace(raceIdx, race) {
     if (role !== 'host' || !room) return null;
-    room.locked = true; // 鎖定遊玩模式與賽事日！
+    room.locked = true; // 第 1 場開跑後鎖定直至全日 8 場完賽！
     room.phase = 'racing';
     room.currentRaceIdx = raceIdx;
 
-    // 確保每位玩家在騎師模式下皆有唯一座騎
     const humanPlayers = [];
     if (room.mode === 'jockey') {
       const taken = new Set();
@@ -454,8 +570,7 @@ const HKMultiplayer = (() => {
       type: 'race_start',
       raceIdx,
       mode: room.mode,
-      humanPlayers,
-      race
+      humanPlayers
     });
     return humanPlayers;
   }
@@ -463,7 +578,7 @@ const HKMultiplayer = (() => {
   function hostBroadcastFrame(engine) {
     if (role !== 'host' || !room) return;
     const now = performance.now();
-    if (now - lastBroadcastMs < 52 && engine.phase !== 'finished') return; // ~19Hz 穩定頻寬
+    if (now - lastBroadcastMs < 62 && engine.phase !== 'finished') return; // ~16Hz 順暢兼省流
     lastBroadcastMs = now;
     _broadcast({ type: 'race_frame', snap: engine.exportLiveSnapshot() });
   }
@@ -477,12 +592,10 @@ const HKMultiplayer = (() => {
     _sendToPlayer(playerId, { type: 'race_feedback', category, ev });
   }
 
-  // 房主於單場完賽後記錄策騎/下注獎金並廣播賽果
   function hostFinishRace(outcome) {
     if (role !== 'host' || !room) return;
     room.phase = 'results';
 
-    // 若是騎師模式，直接由房主權威結算每位玩家的本場策騎獎金
     if (room.mode === 'jockey' && outcome.jockeyReports) {
       room.players.forEach(p => {
         const rep = outcome.jockeyReports[p.id];
@@ -494,34 +607,39 @@ const HKMultiplayer = (() => {
       });
     }
 
-    // 檢查是否已完成全日最後一場 (第 8 場)
     const totalRaces = room._meetingRef ? room._meetingRef.races.length : 8;
     if (room.currentRaceIdx + 1 >= totalRaces) {
       room.dayFinished = true;
-      room.locked = false; // 全日完賽，解鎖房主設定權限！
+      room.locked = false; // 全日完賽，解鎖房主設定！
     }
 
+    // 精簡完賽封包 (移除龐大 replayData，由客端本地已接收影格重建重播，秒速送達！)
+    const lightOutcome = {
+      results: outcome.results,
+      isPhotoFinish: outcome.isPhotoFinish,
+      jockeyReports: outcome.jockeyReports
+    };
+
     _syncRoomToAll();
-    _broadcast({ type: 'race_finish', outcome, room });
+    _broadcast({ type: 'race_finish', outcome: lightOutcome, room: _cleanRoomForWire(room) });
   }
 
-  // 房主進入下一場或開啟全日頒獎台
   function hostAdvanceRace(nextIdx) {
     if (role !== 'host' || !room) return;
     const totalRaces = room._meetingRef ? room._meetingRef.races.length : 8;
     if (nextIdx >= totalRaces) {
       room.dayFinished = true;
-      room.locked = false; // 確保解鎖
+      room.locked = false;
       room.phase = 'podium';
+      const wireRoom = _cleanRoomForWire(room);
       _syncRoomToAll();
-      _broadcast({ type: 'day_podium', room });
+      _broadcast({ type: 'day_podium', room: wireRoom });
       callbacks.onDayPodium(room);
       return;
     }
 
     room.currentRaceIdx = nextIdx;
     room.phase = 'lobby';
-    // 重置每位玩家下一場準備狀態及分配不重疊預設座騎
     const nextRace = room._meetingRef ? room._meetingRef.races[nextIdx] : null;
     const used = new Set();
     room.players.forEach((p, idx) => {
@@ -539,7 +657,7 @@ const HKMultiplayer = (() => {
     }
   }
 
-  // ==================== 通用 / Guest 操作 API ====================
+  // ==================== 通用 / 客端操作 API ====================
   function pickMount(horseNum) {
     if (!room) return false;
     if (role === 'host') {
@@ -553,7 +671,7 @@ const HKMultiplayer = (() => {
       _syncRoomToAll();
       return true;
     } else if (role === 'guest') {
-      _send(hostConn, { type: 'pick_mount', horseNum });
+      _sendToHost({ type: 'pick_mount', horseNum });
       return true;
     }
     return false;
@@ -569,7 +687,7 @@ const HKMultiplayer = (() => {
       }
       _syncRoomToAll();
     } else if (role === 'guest') {
-      _send(hostConn, { type: 'set_ready', ready: Boolean(ready), betCount });
+      _sendToHost({ type: 'set_ready', ready: Boolean(ready), betCount });
     }
   }
 
@@ -586,23 +704,23 @@ const HKMultiplayer = (() => {
       }
       _syncRoomToAll();
     } else if (role === 'guest') {
-      _send(hostConn, { type: 'report_bet_prize', raceNumber, prizeWon: delta, balance });
+      _sendToHost({ type: 'report_bet_prize', raceNumber, prizeWon: delta, balance });
     }
   }
 
   function sendGuestInput(inputObj) {
-    if (role === 'guest' && hostConn) {
-      _send(hostConn, { type: 'jockey_input', input: inputObj });
+    if (role === 'guest') {
+      _sendToHost({ type: 'jockey_input', input: inputObj });
     }
   }
 
   function sendGuestAction() {
-    if (role === 'guest' && hostConn) {
-      _send(hostConn, { type: 'jockey_action' });
+    if (role === 'guest') {
+      _sendToHost({ type: 'jockey_action' });
     }
   }
 
-  // ==================== Guest 賽中 60fps 平滑插值代理 ====================
+  // ==================== 客端 60fps 平滑插值代理 + 本地重播錄製 ====================
   function createRemoteProxy(race, mode, localPlayerId, humanPlayers, betHorseNums) {
     const betSet = new Set(betHorseNums || []);
     const myHuman = (humanPlayers || []).find(hp => hp.id === localPlayerId);
@@ -627,6 +745,8 @@ const HKMultiplayer = (() => {
       isPhotoFinish: false,
       input: { up: false, down: false, hold: false, urge: false },
       particles: [],
+      localReplayFrames: [],
+      localReplayEvents: [],
       runners: race.horses.map(h => {
         const hm = (humanPlayers || []).find(hp => hp.horseNum === h.number);
         return {
@@ -646,6 +766,10 @@ const HKMultiplayer = (() => {
           rank: h.draw
         };
       }),
+
+      recordCommentary(msg) {
+        this.localReplayEvents.push({ t: this.raceClockSec, msg });
+      },
 
       applySnapshot(snap) {
         if (!snap) return;
@@ -691,7 +815,31 @@ const HKMultiplayer = (() => {
             runner.isFatigued = Boolean(flags & 4);
             runner.finished = Boolean(flags & 8);
           }
+
+          if (this.phase !== 'countdown') {
+            this.localReplayFrames.push({
+              t: snap.t,
+              phase: snap.ph,
+              runners: snap.r.map(row => ({
+                n: row[0], x: row[1], l: row[2], s: row[3], sp: row[4],
+                wb: row[7], wa: row[8],
+                d: (row[9] & 1) ? 1 : 0, b: (row[9] & 2) ? 1 : 0, f: (row[9] & 8) ? 1 : 0
+              }))
+            });
+          }
         }
+      },
+
+      exportLocalReplayData(results) {
+        return {
+          race: this.race,
+          mode: this.mode,
+          playerHorseNum: this.playerHorseNum,
+          betHorseNums: Array.from(betSet),
+          frames: this.localReplayFrames,
+          events: this.localReplayEvents,
+          winnerTime: results && results[0] ? results[0].finishTime : this.raceClockSec
+        };
       },
 
       update(dt) {

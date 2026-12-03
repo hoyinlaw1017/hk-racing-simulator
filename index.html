@@ -6,7 +6,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="theme-color" content="#062b21" />
   <title>香江駿馬｜香港賽馬模擬遊戲 (騎師模式 & 公眾下注)</title>
-  <link rel="stylesheet" href="css/style.css?v=7" />
+  <link rel="stylesheet" href="css/style.css?v=8" />
 </head>
 <body>
   <!-- 頂部導覽列 -->
@@ -705,7 +705,7 @@
           </div>
         </div>
 
-        <div id="mp-modal-status" class="mp-status-bar">準備就緒（採用 P2P 直連，無需登入或額外費用）</div>
+        <div id="mp-modal-status" class="mp-status-bar">準備就緒（採用 WSS 雲端實時通道，支援跨 4G/5G/Wi-Fi 免防火牆秒連）</div>
       </div>
     </div>
   </div>
@@ -763,16 +763,16 @@
     </div>
   </div>
 
-  <!-- 載入 PeerJS (WebRTC P2P 聯機) 與遊戲模組 -->
-  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js" onerror="var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js';document.head.appendChild(s);"></script>
-  <script src="js/data.js?v=7"></script>
-  <script src="js/audio.js?v=7"></script>
-  <script src="js/commentary.js?v=7"></script>
-  <script src="js/betting.js?v=7"></script>
-  <script src="js/engine.js?v=7"></script>
-  <script src="js/renderer.js?v=7"></script>
-  <script src="js/replay.js?v=7"></script>
-  <script src="js/multiplayer.js?v=7"></script>
-  <script src="js/app.js?v=7"></script>
+  <!-- 載入 MQTT.js (WSS 跨網絡實時聯機，免 NAT/防火牆阻擋) 與遊戲模組 -->
+  <script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js" onerror="var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js';document.head.appendChild(s);"></script>
+  <script src="js/data.js?v=8"></script>
+  <script src="js/audio.js?v=8"></script>
+  <script src="js/commentary.js?v=8"></script>
+  <script src="js/betting.js?v=8"></script>
+  <script src="js/engine.js?v=8"></script>
+  <script src="js/renderer.js?v=8"></script>
+  <script src="js/replay.js?v=8"></script>
+  <script src="js/multiplayer.js?v=8"></script>
+  <script src="js/app.js?v=8"></script>
 </body>
 </html>
