@@ -2,7 +2,9 @@
 <html lang="zh-HK">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="theme-color" content="#062b21" />
   <title>香江駿馬｜香港賽馬模擬遊戲 (騎師模式 & 公眾下注)</title>
   <link rel="stylesheet" href="css/style.css" />
 </head>
@@ -145,7 +147,7 @@
         </div>
 
         <!-- 右側：模式專屬面板 -->
-        <aside class="lobby-right">
+        <aside class="lobby-right" id="lobby-action-panel">
           <!-- 公眾下注終端機 -->
           <div id="panel-betting" class="card side-panel">
             <div class="card-header">
@@ -256,6 +258,12 @@
             </button>
           </div>
         </aside>
+      </div>
+
+      <!-- 手機版底部浮動快捷列 (毋須捲動即可跳至投注/開跑) -->
+      <div class="mobile-sticky-bar" id="mobile-sticky-bar">
+        <button type="button" id="btn-mobile-scroll-panel" class="btn-secondary mobile-bar-sub">🎫 前往投注單</button>
+        <button type="button" id="btn-mobile-start-race" class="btn-gold mobile-bar-cta">🏁 立即開跑</button>
       </div>
     </section>
 
