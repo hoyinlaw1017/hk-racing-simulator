@@ -253,6 +253,10 @@ const HKCommentary = (() => {
 
     betWinCongrats(profit) {
       return `恭喜晒！今場成功命中派彩，淨賺${Math.round(profit)}蚊！手風極順呀！`;
+    },
+
+    allUpJackpot(legsCount, payout) {
+      return `嘩不得了呀！恭喜你${legsCount}串1混合過關全部順利過關！勁贏巨額派彩${Math.round(payout)}蚊！`;
     }
   };
 
