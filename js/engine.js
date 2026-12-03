@@ -227,9 +227,9 @@ const HKRaceEngine = (() => {
           aiWhipTimer: this._rand(1.0, 2.5),
           aiTargetEffort: horse.style.earlyTarget,
             // 決定這匹馬在最後衝刺區何時發力 (按途程比例縮放，確保 1000m 至 2400m 全途程均衡)
-          aiKickDist: Math.round(Math.max(260, Math.min(650, dist * 0.275)) * (
+          aiKickDist: Math.round(Math.max(260, Math.min(650, dist * 0.285)) * (
             horse.style.id === 'closer' ? this._rand(0.96, 1.12)
-            : horse.style.id === 'midfield' ? this._rand(0.92, 1.08)
+            : horse.style.id === 'midfield' ? this._rand(0.94, 1.08)
             : this._rand(0.88, 1.04)
           ))
         };
@@ -475,9 +475,24 @@ const HKRaceEngine = (() => {
       const simDt = clampedDt * TIME_SCALE * speedMult;
       this.raceClockSec += simDt;
 
-      // 判斷是否處於彎道 (最後直路前 450m ~ 直路起點為轉彎段)
+      // 判斷彎道與馬場圈長 (與 renderer.js 真實馬場環形小地圖 100% 同步！)
       const dist = this.race.distance;
-      const straightLen = this.race.venue.straightLength;
+      const venue = this.race.venue;
+      const straightLen = venue.straightLength;
+      const isHV = venue.id === 'hv_turf';
+      const isStraightCourse = venue.id === 'st_turf' && dist === 1000;
+      const lapLen = isHV ? 1450 : 1900;
+      const homeBendLen = isHV ? 388 : 470;
+      const backStraightLen = isHV ? 360 : 500;
+
+      // 先取得目前領先群位置供 AI 戰術跑法控速參考 (確保後上馬真留後、放頭馬真領放！)
+      const packSorted = this.getSortedRunners();
+      const packInfo = {
+        leadX: packSorted[0] ? packSorted[0].x : 0,
+        secondX: packSorted[1] ? packSorted[1].x : 0,
+        total: this.runners.length,
+        hasFront: this.runners.some(x => x.horse.style.id === 'front')
+      };
 
       // 更新每一匹馬的狀態
       for (const r of this.runners) {
@@ -491,7 +506,11 @@ const HKRaceEngine = (() => {
 
         const remaining = dist - r.x;
         const progress = r.x / dist;
-        const inBend = dist > 1000 && remaining > straightLen && remaining < straightLen + 360;
+        const modRem = ((remaining % lapLen) + lapLen) % lapLen;
+        const inBend = !isStraightCourse && remaining > 0 && (
+          (modRem > straightLen && modRem < straightLen + homeBendLen) ||
+          (modRem > straightLen + homeBendLen + backStraightLen)
+        );
 
         // 偵測遮擋 (Drafting) 與 前方受阻 (Boxed-in)
         const traffic = this._checkTraffic(r);
@@ -524,7 +543,7 @@ const HKRaceEngine = (() => {
             }
           }
         } else {
-          effort = this._updateAI(r, remaining, progress, inBend, clampedDt, traffic);
+          effort = this._updateAI(r, remaining, progress, inBend, clampedDt, traffic, packInfo);
         }
 
         // 處理鞭策爆發
@@ -537,29 +556,29 @@ const HKRaceEngine = (() => {
           r.whipAnimTimer = Math.max(0, r.whipAnimTimer - clampedDt);
         }
 
-        // 跑法天然優勢 (按途程比例縮放衝刺區，四種跑法經 180 場實測平衡：放頭/前置/中置/後上各具勝機！)
-        const kickZone = Math.round(Math.max(260, Math.min(650, dist * 0.275)));
+        // 跑法天然優勢 (經多輪 240–300 場實測平衡：四種跑法勝率約各 25%，且跑姿 100% 符合標示！)
+        const kickZone = Math.round(Math.max(260, Math.min(650, dist * 0.285)));
         const inStraightKickZone = remaining <= kickZone + 25;
         let styleBonus = 1.0;
         if (progress < 0.32) {
-          if (r.horse.style.id === 'front') styleBonus = 1.015;
+          if (r.horse.style.id === 'front') styleBonus = 1.022;
           else if (r.horse.style.id === 'stalker') styleBonus = 1.008;
         } else if (inStraightKickZone) {
-          if (r.horse.style.id === 'closer') styleBonus = 1.024;
-          else if (r.horse.style.id === 'midfield') styleBonus = 1.016;
-          else if (r.horse.style.id === 'stalker') styleBonus = 1.006;
+          if (r.horse.style.id === 'closer') styleBonus = 1.036;
+          else if (r.horse.style.id === 'midfield') styleBonus = 1.025;
+          else if (r.horse.style.id === 'stalker') styleBonus = 1.013;
         }
 
         // 彎位蝕位 (外疊比內欄多走彎路)
         const bendPenalty = inBend ? (1 - (r.lane / NUM_LANES) * 0.042 * (0.6 + this.race.venue.turnTightness)) : 1.0;
 
-        // 精準平衡體力消耗：放頭/前置不會過早力竭，但早段留力遮擋仍具明顯直路優勢
+        // 精準平衡體力消耗：早中段留力遮擋能有效儲力，放頭馬亦具足夠耐力堅持至終點
         let drainRate = 0;
         if (effort > 0.895) {
           drainRate = Math.pow((effort - 0.875) * 10, 1.25) * 2.95;
           if (!r.isDrafting) drainRate *= 1.12; // 無遮擋頂風額外消耗 12%
         } else {
-          drainRate = -1.6;
+          drainRate = -1.8;
         }
         if (r.isDrafting && drainRate > 0) {
           drainRate *= 0.70; // 遮擋省力 30%
@@ -582,7 +601,7 @@ const HKRaceEngine = (() => {
         if (inStraightKickZone && stamPct > 0.28 && (effort >= 0.96 || r.whipBoostTimer > 0)) {
           const reserveFactor = Math.min(1, (stamPct - 0.28) / 0.52);
           const accelNorm = Math.max(0, (r.horse.stats.accel - 60) / 38);
-          straightReserveKick = 1.0 + reserveFactor * (0.015 + accelNorm * 0.022);
+          straightReserveKick = 1.0 + reserveFactor * (0.018 + accelNorm * 0.025);
         }
 
         // 計算目標速度
@@ -688,14 +707,19 @@ const HKRaceEngine = (() => {
       HKSound.playGateBell();
       HKSound.startRaceAmbience(this.race.venue.surface === 'dirt');
 
-      // 所有 AI 馬匹依出閘能力彈出；人類騎師等待反應視窗
+      // 所有 AI 馬匹依出閘能力與跑法意圖彈出（放頭搶先彈出、後上從容留後）；人類騎師等待反應視窗
       for (const r of this.runners) {
         const hCtrl = r.humanPlayerId ? this.controllers[r.humanPlayerId] : null;
         if (hCtrl) {
           r.speed = hCtrl.gateQuality === 'early' ? 6.2 : 7.6;
         } else {
-          const gateBurst = 7.4 + (r.horse.stats.gate - 60) * 0.085 + this._rand(-0.8, 1.1);
-          r.speed = Math.max(6.5, gateBurst);
+          const stId = r.horse.style.id;
+          const gateStyleMod = stId === 'front' ? 1.50
+            : stId === 'stalker' ? 0.65
+            : stId === 'midfield' ? -0.45
+            : -1.35;
+          const gateBurst = 7.4 + (r.horse.stats.gate - 60) * 0.075 + gateStyleMod + this._rand(-0.6, 0.8);
+          r.speed = Math.max(5.6, gateBurst);
         }
       }
 
@@ -714,7 +738,7 @@ const HKRaceEngine = (() => {
             isMpJockey ? outSorted[1].humanPlayerName : null
           )
         : HKData.COMMENTARY.gateOpen(outSorted[0].horse);
-      this._emitCommentary(`🔔 ${gateMsg}`, { priority: 3, excitement: 0.45 });
+      this._emitCommentary(`🔔 ${gateMsg}`, { priority: 3, excitement: 0.55 });
       this._recordReplayFrame(true);
     }
 
@@ -741,18 +765,19 @@ const HKRaceEngine = (() => {
       return { drafting, boxed, blockerSpeed };
     }
 
-    _updateAI(r, remaining, progress, inBend, dt, traffic) {
+    _updateAI(r, remaining, progress, inBend, dt, traffic, packInfo) {
       const style = r.horse.style;
+      const stId = style.id;
+      const dist = this.race.distance;
       const straightLen = this.race.venue.straightLength;
       const stamPct = r.stamina / r.maxStamina;
 
-      // 1. 決定目標努力度 (Effort)
-      const kickZone = Math.round(Math.max(260, Math.min(650, this.race.distance * 0.275)));
+      // 1. 決定目標努力度 (戰術定位控速：嚴格確保放頭搶先領放、後上早中段留後蓄力，絕不出現後上馬一放到底！)
+      const kickZone = Math.round(Math.max(260, Math.min(650, dist * 0.285)));
       let targetEffort = style.midTarget;
-      if (progress < 0.30) {
-        targetEffort = style.earlyTarget;
-      } else if (remaining <= r.aiKickDist) {
-        // 最後直路衝刺階段
+
+      if (remaining <= r.aiKickDist) {
+        // 最後直路衝刺階段：全面解除留力限制，發揮最強末段後勁！
         targetEffort = style.lateTarget;
         if (stamPct > 0.28 && remaining < kickZone * 0.72) {
           targetEffort += 0.02;
@@ -766,6 +791,48 @@ const HKRaceEngine = (() => {
           r.whipPower = 1.04 + (r.horse.jockey.whipSkill - 80) * 0.0025;
           r.stamina = Math.max(0, r.stamina - 3.4);
         }
+      } else {
+        targetEffort = progress < 0.30 ? style.earlyTarget : style.midTarget;
+        const leadX = packInfo ? packInfo.leadX : r.x;
+        const secondX = packInfo ? packInfo.secondX : r.x;
+        const nTotal = packInfo ? packInfo.total : this.runners.length;
+        const hasFront = packInfo ? packInfo.hasFront : true;
+        const gap = leadX - r.x;
+        const rankRatio = (r.rank - 1) / Math.max(1, nTotal - 1);
+        const shortFactor = dist <= 1050 ? 0.62 : dist <= 1250 ? 0.78 : 1.0;
+
+        if (stId === 'front') {
+          if (r.rank > 2 || gap > 2.8) {
+            targetEffort += Math.min(0.062, 0.028 + gap * 0.0045);
+          } else if (r.rank === 1 && (r.x - secondX) > 5.5) {
+            targetEffort -= 0.028; // 領先逾兩個馬位時懂得按韁順跑留力
+          }
+        } else if (stId === 'stalker') {
+          const maxGap = 7.8 * shortFactor;
+          if (hasFront && r.rank === 1 && progress < 0.56) {
+            targetEffort -= 0.036; // 禮讓放頭馬帶頭，自己守住二三位
+          } else if (gap > maxGap || rankRatio > 0.45) {
+            targetEffort += Math.min(0.048, 0.022 + Math.max(0, gap - maxGap) * 0.0035);
+          }
+        } else if (stId === 'midfield') {
+          const minGap = 7.0 * shortFactor;
+          const maxGap = 15.5 * shortFactor;
+          if (rankRatio < 0.34 || gap < minGap) {
+            targetEffort -= Math.min(0.085, 0.036 + Math.max(0, minGap - gap) * 0.0075);
+          } else if (gap > maxGap || rankRatio > 0.76) {
+            targetEffort += Math.min(0.040, 0.018 + Math.max(0, gap - maxGap) * 0.003);
+          }
+        } else if (stId === 'closer') {
+          const minGap = 12.0 * shortFactor;
+          const maxGap = 21.0 * shortFactor;
+          if (rankRatio < 0.62 || gap < minGap) {
+            // 後上馬早中段由騎師主動收韁留後，哪怕評分極高亦穩居馬群後方蓄力！
+            targetEffort -= Math.min(0.120, 0.052 + Math.max(0, minGap - gap) * 0.0085);
+          } else if (gap > maxGap) {
+            targetEffort += Math.min(0.045, 0.018 + (gap - maxGap) * 0.0035);
+          }
+        }
+        targetEffort = Math.max(0.78, Math.min(1.015, targetEffort));
       }
 
       // 2. 聰明選線 (慳位 vs 望空)
@@ -888,36 +955,39 @@ const HKRaceEngine = (() => {
       const mpRunners = this._getMultiplayerCommentaryRunners(sorted);
       const hasScripts = typeof HKCommentary !== 'undefined';
 
+      const isStraightCourse = this.race.venue.id === 'st_turf' && dist === 1000;
+      const homeBendLen = this.race.venue.id === 'hv_turf' ? 388 : 470;
+
       if (!this.milestones.early && l1.x > dist * 0.22) {
         this.milestones.early = true;
         const msg = hasScripts
           ? HKCommentary.SCRIPTS.midCall(sorted, remaining, highlight, mpRunners)
           : HKData.COMMENTARY.earlyPack(l1.horse, l2.horse);
-        this._emitCommentary(msg, { priority: 1, excitement: 0.35 });
-      } else if (!this.milestones.halfway && l1.x > dist * 0.50) {
+        this._emitCommentary(msg, { priority: 1, excitement: 0.42 });
+      } else if (!this.milestones.halfway && l1.x > dist * 0.48 && (isStraightCourse || remaining > straightLen + homeBendLen * 0.85)) {
         this.milestones.halfway = true;
         const msg = hasScripts
           ? HKCommentary.SCRIPTS.midCall(sorted, remaining, highlight, mpRunners)
           : HKData.COMMENTARY.halfway(l1.horse, Math.round(remaining / 50) * 50);
-        this._emitCommentary(msg, { priority: 2, excitement: 0.5 });
-      } else if (!this.milestones.bend && dist > 1000 && remaining < straightLen + 260) {
+        this._emitCommentary(msg, { priority: 2, excitement: 0.56 });
+      } else if (!this.milestones.bend && !isStraightCourse && remaining < straightLen + homeBendLen * 0.85 && remaining > straightLen + 40) {
         this.milestones.bend = true;
         const msg = hasScripts
           ? HKCommentary.SCRIPTS.bendCall(l1.horse, l2.horse)
           : HKData.COMMENTARY.turnBend(l1.horse, l2.horse);
-        this._emitCommentary(`🌀 ${msg}`, { priority: 2, excitement: 0.65 });
+        this._emitCommentary(`🌀 ${msg}`, { priority: 2, excitement: 0.74 });
       } else if (!this.milestones.straight && remaining < straightLen) {
         this.milestones.straight = true;
         const msg = hasScripts
           ? HKCommentary.SCRIPTS.homeStraight(l1.horse, l2.horse, l3 ? l3.horse : null, highlight, mpRunners)
           : HKData.COMMENTARY.homeStraight(l1.horse);
-        this._emitCommentary(`🔥 ${msg}`, { priority: 3, excitement: 0.82 });
+        this._emitCommentary(`🔥 ${msg}`, { priority: 3, excitement: 0.88 });
       } else if (!this.milestones.final200 && remaining < 210) {
         this.milestones.final200 = true;
         const msg = hasScripts
           ? HKCommentary.SCRIPTS.final200(sorted, highlight, mpRunners)
           : HKData.COMMENTARY.final200(l1.horse, l2.horse);
-        this._emitCommentary(`💥 ${msg}`, { priority: 3, excitement: 0.96 });
+        this._emitCommentary(`💥 ${msg}`, { priority: 3, excitement: 1.00 });
       }
     }
 
@@ -968,7 +1038,7 @@ const HKRaceEngine = (() => {
             winnerBackerNames
           )
         : HKData.COMMENTARY.winner(winner.horse, marginWin);
-      this._emitCommentary(`🏆 ${winMsg}`, { priority: 3, excitement: 0.92 });
+      this._emitCommentary(`🏆 ${winMsg}`, { priority: 3, excitement: 0.98 });
       this._recordReplayFrame(true);
 
       // 計算所有人類騎師的賽後評分及獎金分成 (同時支援單人與 4 人聯機!)

@@ -10,6 +10,7 @@ const HKCommentary = (() => {
   let selectedVoice = null;
   let isSpeaking = false;
   let lastPriority = 0;
+  let lastExcitement = 0;
   let onSpeakingChange = () => {};
 
   const supported = typeof window !== 'undefined' && 'speechSynthesis' in window;
@@ -106,11 +107,12 @@ const HKCommentary = (() => {
       window.speechSynthesis.cancel();
     } catch (_) {}
     lastPriority = 0;
+    lastExcitement = 0;
     _setSpeaking(false);
   }
 
   // 朗讀旁述
-  // priority: 1 = 例行報馬位(正在播就略過), 2 = 中段重點(可取代1), 3 = 關鍵時刻(開閘/直路/200m/衝線，立即插播!)
+  // priority: 1 = 例行報馬位(正在播就略過), 2 = 中段重點(更高激昂度可順暢接棒), 3 = 關鍵時刻(開閘/直路/200m/衝線，立即插播!)
   // excitement: 0 (賽前平靜) ~ 1 (最後200米激昂高潮)
   function speak(text, options = {}) {
     if (!enabled || !supported || !text) return;
@@ -118,8 +120,8 @@ const HKCommentary = (() => {
     const priority = options.priority ?? 2;
     const excitement = Math.max(0, Math.min(1, options.excitement ?? 0.35));
 
-    // 若正在講更高或同等優先級的語句，不打斷低優先級報位
-    if (isSpeaking && priority < 3 && priority <= lastPriority) {
+    // 若正在講更高優先級、或同級且新語句未明顯更激昂，不打斷
+    if (isSpeaking && priority < 3 && (priority < lastPriority || (priority === lastPriority && excitement <= lastExcitement + 0.08))) {
       return;
     }
 
@@ -145,19 +147,22 @@ const HKCommentary = (() => {
         utter.lang = 'zh-HK';
       }
 
-      // 香港評馬人節奏：前段沉穩清晰，最後直路語速加快、音調提高！
-      utter.rate = 1.06 + excitement * 0.36;   // 1.06x ~ 1.42x
-      utter.pitch = 0.98 + excitement * 0.22;  // 0.98 ~ 1.20
+      // 經典香港評馬人節奏：前段清晰明快，轉彎入直路與最後 200 米明顯加速拉高聲調，臨場感爆棚！
+      utter.rate = 1.08 + excitement * 0.42;   // 1.08x ~ 1.50x
+      utter.pitch = 1.00 + excitement * 0.24;  // 1.00 ~ 1.24
       utter.volume = 1.0;
 
       lastPriority = priority;
+      lastExcitement = excitement;
       utter.onstart = () => _setSpeaking(true);
       utter.onend = () => {
         lastPriority = 0;
+        lastExcitement = 0;
         _setSpeaking(false);
       };
       utter.onerror = () => {
         lastPriority = 0;
+        lastExcitement = 0;
         _setSpeaking(false);
       };
 
@@ -167,24 +172,24 @@ const HKCommentary = (() => {
     }
   }
 
-  // ==================== 地道香港廣東話賽馬旁述詞庫 (完整支援單人及 4 人聯機全員播報) ====================
+  // ==================== 地道香港廣東話賽馬旁述詞庫 (保留經典激昂評述風格，兼顧多人聯機自然點名) ====================
   const SCRIPTS = {
     preRaceIntro(race, backedNums = [], mpContext = null) {
       const fav = race.horses.find(h => h.isFavourite) || race.horses[0];
       let extra = `大熱門係${fav.number}號${fav.name}，獨贏${HKData.formatOddsStr(fav.winOdds)}倍。`;
 
       if (mpContext && mpContext.mode === 'jockey' && Array.isArray(mpContext.humanPlayers) && mpContext.humanPlayers.length > 1) {
-        const list = mpContext.humanPlayers.map(hp => {
+        const list = mpContext.humanPlayers.slice(0, 4).map(hp => {
           const h = race.horses.find(x => x.number === hp.horseNum);
-          return `${hp.name}策騎${hp.horseNum}號${h ? h.name : ''}`;
-        }).join('，');
-        extra = `今場聯機騎師對決：${list}！`;
+          return `${hp.name}騎${hp.horseNum}號${h ? h.name : ''}`;
+        }).join('、');
+        extra = `今場由${list}同場較量！`;
       } else if (mpContext && mpContext.mode === 'betting' && Array.isArray(mpContext.roomBettors) && mpContext.roomBettors.length > 0) {
         const calls = mpContext.roomBettors.slice(0, 4).map(b => {
           const h = race.horses.find(x => x.number === b.horseNums[0]);
-          return h ? `${b.name}心水${h.number}號${h.name}` : null;
+          return h ? `${b.name}睇好${h.number}號${h.name}` : null;
         }).filter(Boolean);
-        if (calls.length > 0) extra = `房內馬迷心水：${calls.join('，')}！`;
+        if (calls.length > 0) extra = `${calls.join('，')}！`;
       } else {
         const backedList = backedNums
           .slice(0, 2)
@@ -199,8 +204,8 @@ const HKCommentary = (() => {
     },
 
     gateOpen(l1, l2, l1HumanName = null, l2HumanName = null) {
-      const tag1 = l1HumanName ? `${l1HumanName}策騎嘅${l1.number}號${l1.name}` : `${l1.number}號${l1.name}`;
-      const tag2 = l2HumanName ? `${l2HumanName}嘅${l2.number}號${l2.name}` : `${l2.number}號${l2.name}`;
+      const tag1 = l1HumanName ? `${l1HumanName}隻${l1.number}號${l1.name}` : `${l1.number}號${l1.name}`;
+      const tag2 = l2HumanName ? `${l2HumanName}隻${l2.number}號${l2.name}` : `${l2.number}號${l2.name}`;
       const phrases = [
         `閘門打開！出閘最醒目係${tag1}，即刻搶先彈出領放！緊隨其後係${tag2}！`,
         `開閘啦！${tag1}反應神速率先帶出，${tag2}拍住第二位！`
@@ -208,7 +213,7 @@ const HKCommentary = (() => {
       return phrases[Math.floor(Math.random() * phrases.length)];
     },
 
-    // 中段即時報馬位（聯機模式下逐一點名所有玩家嘅策騎馬或投注馬！）
+    // 中段即時報馬位（自然地道粵語點名玩家座騎／心水馬，絕不生硬！）
     midCall(sorted, distLeft, highlightRunner = null, mpRunners = null) {
       const l1 = sorted[0].horse;
       const l2 = sorted[1].horse;
@@ -221,11 +226,14 @@ const HKCommentary = (() => {
       line += '。';
 
       if (mpRunners && mpRunners.length > 0) {
-        const statusParts = mpRunners.slice(0, 4).map(item => {
+        const statusParts = mpRunners.slice(0, 3).map(item => {
           const r = item.runner;
-          return `${item.label}嘅${r.horse.number}號暫列第${r.rank}位`;
+          const h = r.horse;
+          if (r.rank <= 3) return `${item.label}隻${h.number}號${h.name}走勢好靚咬住前列`;
+          if (r.rank <= 6) return `${item.label}隻${h.number}號留守第${r.rank}位等位發力`;
+          return `${item.label}隻${h.number}號留後慳力準備後上`;
         });
-        line += `聯機戰況：${statusParts.join('，')}！`;
+        line += `${statusParts.join('，')}！`;
       } else if (highlightRunner && highlightRunner.rank > 3) {
         const h = highlightRunner.horse;
         const posText = highlightRunner.isPlayer ? '你嘅座騎' : '你捧場嘅';
@@ -240,17 +248,22 @@ const HKCommentary = (() => {
     },
 
     bendCall(l1, l2) {
-      return `轉入最後大彎位！馬群開始加速，${l1.number}號${l1.name}依然貼欄帶頭，${l2.number}號${l2.name}移出外疊準備衝刺！`;
+      return `轉入最後大彎位啦！馬群全面加速！${l1.number}號${l1.name}依然貼欄帶頭，${l2.number}號${l2.name}移出外疊準備衝刺呀！`;
     },
 
     homeStraight(l1, l2, l3, highlightRunner = null, mpRunners = null) {
-      let line = `轉入最後直路啦！尚餘四百米！${l1.number}號${l1.name}仲頂住領先，${l2.number}號${l2.name}同${l3 ? l3.number + '號' + l3.name : '後方馬群'}一齊撲上嚟！`;
+      let line = `轉入最後直路啦！尚餘四百米！${l1.number}號${l1.name}仲頂住領先，${l2.number}號${l2.name}同${l3 ? l3.number + '號' + l3.name : '後方馬群'}一齊撲上嚟呀！`;
       if (mpRunners && mpRunners.length > 0) {
-        const topMp = mpRunners.slice(0, 4).map(item => `${item.label}嘅${item.runner.horse.number}號排第${item.runner.rank}`);
-        line += `各位玩家衝刺：${topMp.join('，')}，大家全力發力！`;
-      } else if (highlightRunner && highlightRunner.rank <= 5) {
+        const movers = mpRunners.slice(0, 2).map(item => {
+          const r = item.runner;
+          return r.rank <= 4
+            ? `${item.label}隻${r.horse.number}號${r.horse.name}直路加速猛撲`
+            : `${item.label}隻${r.horse.number}號由後追上`;
+        });
+        line += `${movers.join('，')}！`;
+      } else if (highlightRunner && highlightRunner.rank <= 6) {
         const prefix = highlightRunner.isPlayer ? '你嘅座騎' : '你買中嘅';
-        line += `${prefix}${highlightRunner.horse.number}號${highlightRunner.horse.name}直路開始發力加速！`;
+        line += `${prefix}${highlightRunner.horse.number}號${highlightRunner.horse.name}直路開始發力殺上！`;
       }
       return line;
     },
@@ -260,31 +273,33 @@ const HKCommentary = (() => {
       const l2 = sorted[1].horse;
       const close = (sorted[0].x - sorted[1].x) < 3.0;
       let line = close
-        ? `最後兩百米！叮噹馬頭呀！${l1.number}號${l1.name}同${l2.number}號${l2.name}鬥到難分難解，邊個頂到最後呢？`
-        : `最後兩百米衝刺！${l1.number}號${l1.name}餘勢極強帶離馬群，${l2.number}號${l2.name}力追緊第二！`;
+        ? `最後兩百米！叮噹馬頭呀！${l1.number}號${l1.name}同${l2.number}號${l2.name}鬥到難分難解，邊個頂到最後呀！`
+        : `最後兩百米全面衝刺呀！${l1.number}號${l1.name}餘勢極強帶離馬群，${l2.number}號${l2.name}力追緊第二呀！`;
       if (mpRunners && mpRunners.length > 0) {
-        const charging = mpRunners.filter(item => item.runner.rank <= 5).slice(0, 3);
+        const charging = mpRunners
+          .filter(item => item.runner.rank <= 4 && item.runner.horse.number !== l1.number)
+          .slice(0, 2);
         if (charging.length > 0) {
-          line += charging.map(item => `${item.label}嘅${item.runner.horse.number}號直撲終點`).join('，') + '！';
+          line += charging.map(item => `${item.label}隻${item.runner.horse.number}號從後如箭殺上`).join('，') + '！';
         }
-      } else if (highlightRunner && highlightRunner.rank <= 3 && highlightRunner.horse.number !== l1.number && highlightRunner.horse.number !== l2.number) {
+      } else if (highlightRunner && highlightRunner.rank <= 4 && highlightRunner.horse.number !== l1.number && highlightRunner.horse.number !== l2.number) {
         line += `${highlightRunner.horse.number}號${highlightRunner.horse.name}從後如箭殺上！`;
       }
       return line;
     },
 
     photoFinish(l1, l2) {
-      return `終點影相呀！${l1.number}號${l1.name}同${l2.number}號${l2.name}幾乎同時衝過終點線，要影相判決勝負！`;
+      return `終點影相呀！${l1.number}號${l1.name}同${l2.number}號${l2.name}幾乎同時衝過終點線，影相判決勝負呀！`;
     },
 
     winnerCall(winner, marginStr, isPlayerWin = false, winnerHumanName = null, winnerBackerNames = null) {
       const jockeyStr = winnerHumanName
-        ? `由聯機騎師${winnerHumanName}策騎`
+        ? `騎師${winnerHumanName}策騎`
         : (isPlayerWin ? '由你親自策騎' : `騎師${winner.jockey.name}`);
       const backerTail = Array.isArray(winnerBackerNames) && winnerBackerNames.length > 0
-        ? `恭喜${winnerBackerNames.join('、')}命中頭馬！`
+        ? `恭喜${winnerBackerNames.join('、')}買中頭馬！`
         : '';
-      return `過終點！冠軍係${winner.number}號${winner.name}，${jockeyStr}，以${marginStr}勝出呢場賽事！${backerTail}`;
+      return `過終點啦！冠軍係${winner.number}號${winner.name}，${jockeyStr}，以${marginStr}勝出呢場賽事！${backerTail}`;
     },
 
     betWinCongrats(profit) {

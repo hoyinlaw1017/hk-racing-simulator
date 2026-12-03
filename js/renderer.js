@@ -185,8 +185,7 @@ const HKRaceRenderer = (() => {
 
       const dist = race.distance;
       const rem = dist - focus.x;
-      const straightLen = venue.straightLength;
-      const inBend = dist > 1000 && rem > straightLen && rem < straightLen + 380;
+      const inBend = this._isPointInBend(venue, dist, rem);
 
       const targetCurve = inBend ? (0.42 + venue.turnTightness * 0.58) : 0;
       this.fpvCurve += (targetCurve - this.fpvCurve) * 0.08;
@@ -386,8 +385,7 @@ const HKRaceRenderer = (() => {
 
       const dist = race.distance;
       const rem = dist - player.x;
-      const straightLen = venue.straightLength;
-      const inBend = dist > 1000 && rem > straightLen && rem < straightLen + 380;
+      const inBend = this._isPointInBend(venue, dist, rem);
 
       // 平滑轉彎曲率與車身/騎姿傾斜感
       const targetCurve = inBend ? (0.45 + venue.turnTightness * 0.65) : 0;
@@ -1675,69 +1673,342 @@ const HKRaceRenderer = (() => {
       ctx.restore();
     }
 
-    // 迷你全程進度地圖 (右上角，手機窄屏自動緊湊)
+    // 統一香港馬場跑道幾何參數 (沙田 1900m 順時針大圈 + 1000m 直路跑道；跑馬地 1450m 順時針緊湊夜賽圈)
+    _getTrackProfile(venue, dist) {
+      const isHV = venue.id === 'hv_turf';
+      const isStraight = venue.id === 'st_turf' && dist === 1000;
+      const lapLen = isHV ? 1450 : 1900;
+      const straightLen = venue.straightLength;
+      const homeBendLen = isHV ? 388 : 470;
+      const backStraightLen = isHV ? 360 : 500;
+      const firstBendLen = lapLen - straightLen - homeBendLen - backStraightLen;
+      return { isHV, isStraight, lapLen, straightLen, homeBendLen, backStraightLen, firstBendLen };
+    }
+
+    _isPointInBend(venue, dist, remaining) {
+      const p = this._getTrackProfile(venue, dist);
+      if (p.isStraight || remaining <= 0) return false;
+      const s = ((remaining % p.lapLen) + p.lapLen) % p.lapLen;
+      if (s > p.straightLen && s < p.straightLen + p.homeBendLen) return true;
+      if (s > p.straightLen + p.homeBendLen + p.backStraightLen) return true;
+      return false;
+    }
+
+    // 依「尚餘距離 rem」與「跑道線 lane (0=內欄..6=外疊)」計算馬場環形跑道上的精準螢幕座標
+    _sampleOvalPoint(rem, laneNorm, geom, profile) {
+      const { cx, cy, halfS, rx, ry, trackWidth } = geom;
+      // radialOff: 負值靠內欄，正值靠外疊
+      const radialOff = (laneNorm - 0.5) * trackWidth * 0.72;
+
+      if (profile.isStraight) {
+        // 沙田 1000m 經典直路賽：由左側直路起點一路直衝右側終點柱
+        const frac = Math.max(0, Math.min(1, 1 - rem / 1000));
+        const x0 = cx - halfS - rx * 0.92;
+        const x1 = cx + halfS;
+        return {
+          x: x0 + (x1 - x0) * frac,
+          y: (cy - ry) - radialOff,
+          nx: 0,
+          ny: -1
+        };
+      }
+
+      const s = ((rem % profile.lapLen) + profile.lapLen) % profile.lapLen;
+      const s1 = profile.straightLen;
+      const s2 = s1 + profile.homeBendLen;
+      const s3 = s2 + profile.backStraightLen;
+
+      if (s <= s1) {
+        // 最後直路 (頂部，前進方向由左至右 → 衝向終點柱)
+        const t = s / Math.max(1, s1); // 0=終點(右), 1=入直路(左)
+        return {
+          x: (cx + halfS) - (2 * halfS) * t,
+          y: (cy - ry) - radialOff,
+          nx: 0,
+          ny: -1
+        };
+      } else if (s <= s2) {
+        // 最後大彎位 (左側順時針右轉彎：由左下轉上左上)
+        const t = (s - s1) / Math.max(1, profile.homeBendLen);
+        const theta = -Math.PI * 0.5 - t * Math.PI; // -pi/2 -> -3pi/2
+        const cosT = Math.cos(theta);
+        const sinT = Math.sin(theta);
+        return {
+          x: (cx - halfS) + cosT * (rx + radialOff),
+          y: cy + sinT * (ry + radialOff),
+          nx: cosT,
+          ny: sinT
+        };
+      } else if (s <= s3) {
+        // 對面直路 (底部，前進方向由右至左 ←)
+        const t = (s - s2) / Math.max(1, profile.backStraightLen);
+        return {
+          x: (cx - halfS) + (2 * halfS) * t,
+          y: (cy + ry) + radialOff,
+          nx: 0,
+          ny: 1
+        };
+      } else {
+        // 首彎 (右側順時針右轉彎：由右上轉下右下)
+        const t = (s - s3) / Math.max(1, profile.firstBendLen);
+        const theta = Math.PI * 0.5 - t * Math.PI; // +pi/2 -> -pi/2
+        const cosT = Math.cos(theta);
+        const sinT = Math.sin(theta);
+        return {
+          x: (cx + halfS) + cosT * (rx + radialOff),
+          y: cy + sinT * (ry + radialOff),
+          nx: cosT,
+          ny: sinT
+        };
+      }
+    }
+
+    // 繪製環形跑道路徑 (標準順時針右轉馬場橢圓)
+    _traceOvalLoop(ctx, cx, cy, halfS, rx, ry) {
+      ctx.beginPath();
+      ctx.moveTo(cx - halfS, cy - ry);
+      ctx.lineTo(cx + halfS, cy - ry);
+      ctx.ellipse(cx + halfS, cy, rx, ry, 0, -Math.PI * 0.5, Math.PI * 0.5, false);
+      ctx.lineTo(cx - halfS, cy + ry);
+      ctx.ellipse(cx - halfS, cy, rx, ry, 0, Math.PI * 0.5, Math.PI * 1.5, false);
+      ctx.closePath();
+    }
+
+    // 真實馬場環形跑道實景小地圖 (右上角：完整呈現右轉橢圓跑道、彎位、最後直路與即時馬匹位置)
     _drawMiniMap(ctx, W, engine) {
       const isNarrow = W < 520;
-      const mapW = isNarrow ? Math.min(155, W * 0.42) : Math.min(260, W * 0.34);
-      const mapH = isNarrow ? 34 : 38;
+      const mapW = isNarrow ? Math.min(154, Math.round(W * 0.42)) : Math.min(226, Math.round(W * 0.30));
+      const mapH = isNarrow ? 84 : 114;
       const mx = W - mapW - 10;
       const my = 10;
-      const dist = engine.race.distance;
+      const race = engine.race;
+      const venue = race.venue;
+      const dist = race.distance;
+      const profile = this._getTrackProfile(venue, dist);
 
       ctx.save();
-      ctx.fillStyle = 'rgba(10, 20, 30, 0.78)';
-      this._roundRect(ctx, mx, my, mapW, mapH, 8);
+      // 卡片外框
+      ctx.fillStyle = 'rgba(7, 17, 26, 0.84)';
+      this._roundRect(ctx, mx, my, mapW, mapH, 10);
       ctx.fill();
-      ctx.strokeStyle = 'rgba(212, 175, 55, 0.5)';
+      ctx.strokeStyle = 'rgba(212, 175, 55, 0.58)';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+
+      // 頂部標題列：馬場途程 + 方向標示
+      ctx.font = `bold ${isNarrow ? 9.5 : 10.5}px sans-serif`;
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillText(`${venue.shortName} ${dist}m`, mx + 9, my + (isNarrow ? 12 : 14));
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#fbbf24';
+      ctx.fillText(profile.isStraight ? '➡ 直路' : '↻ 右轉', mx + mapW - 9, my + (isNarrow ? 12 : 14));
+
+      // 環形跑道幾何參數 (沙田長橢圓 / 跑馬地緊湊短圈)
+      const headerH = isNarrow ? 17 : 20;
+      const innerH = mapH - headerH - 6;
+      const cx = mx + mapW * 0.5;
+      const cy = my + headerH + innerH * 0.52;
+      const trackWidth = isNarrow ? 9 : 11.5;
+      const ry = Math.max(15, innerH * 0.37);
+      const rx = profile.isHV ? ry * 0.94 : ry * 1.02;
+      const halfS = Math.max(14, (mapW * 0.5) - rx - (isNarrow ? 13 : 17));
+      const geom = { cx, cy, halfS, rx, ry, trackWidth };
+
+      const isDirt = venue.surface === 'dirt';
+      const turfBandCol = isDirt ? '#926234' : (venue.isNight ? '#14532d' : '#15803d');
+      const infieldCol = venue.isNight ? 'rgba(10, 32, 24, 0.9)' : 'rgba(13, 48, 32, 0.85)';
+
+      // 1. 內場草坪底色 + 完整馬場環形跑道
+      ctx.save();
+      this._traceOvalLoop(ctx, cx, cy, halfS, Math.max(4, rx - trackWidth * 0.5), Math.max(4, ry - trackWidth * 0.5));
+      ctx.fillStyle = infieldCol;
+      ctx.fill();
+
+      this._traceOvalLoop(ctx, cx, cy, halfS, rx, ry);
+      ctx.strokeStyle = profile.isStraight ? 'rgba(255,255,255,0.14)' : turfBandCol;
+      ctx.lineWidth = trackWidth;
+      ctx.stroke();
+
+      // 內欄與外欄白色細線
       ctx.lineWidth = 1;
+      ctx.strokeStyle = profile.isStraight ? 'rgba(255,255,255,0.16)' : 'rgba(255,255,255,0.42)';
+      this._traceOvalLoop(ctx, cx, cy, halfS, rx + trackWidth * 0.5, ry + trackWidth * 0.5);
       ctx.stroke();
-
-      const barX = mx + 12;
-      const barW = mapW - 24;
-      const barY = my + 22;
-
-      // 跑道底線
-      ctx.strokeStyle = 'rgba(255,255,255,0.25)';
-      ctx.lineWidth = 4;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(barX, barY);
-      ctx.lineTo(barX + barW, barY);
+      this._traceOvalLoop(ctx, cx, cy, halfS, Math.max(3, rx - trackWidth * 0.5), Math.max(3, ry - trackWidth * 0.5));
       ctx.stroke();
+      ctx.restore();
 
-      // 最後直路高光區
-      const straightStartFrac = Math.max(0, 1 - engine.race.venue.straightLength / dist);
-      ctx.strokeStyle = 'rgba(251, 191, 36, 0.5)';
-      ctx.beginPath();
-      ctx.moveTo(barX + barW * straightStartFrac, barY);
-      ctx.lineTo(barX + barW, barY);
-      ctx.stroke();
+      const leader = engine.getLeader();
+      const leadRem = Math.max(0, dist - (leader ? leader.x : 0));
+      const sLead = ((leadRem % profile.lapLen) + profile.lapLen) % profile.lapLen;
+      const inHomeBend = !profile.isStraight && leadRem > 0 && sLead > profile.straightLen && sLead < profile.straightLen + profile.homeBendLen;
+      const inFirstBend = !profile.isStraight && leadRem > 0 && sLead > profile.straightLen + profile.homeBendLen + profile.backStraightLen;
+      const leaderInBend = inHomeBend || inFirstBend;
 
-      // 各馬匹圓點
-      for (const r of engine.runners) {
-        const frac = Math.max(0, Math.min(1, r.x / dist));
-        const px = barX + frac * barW;
+      // 2. 高亮本場實際賽道段 (直路賽繪製 1000m 延伸直路跑道；環形賽高亮起點至終點與金色最後直路!)
+      if (profile.isStraight) {
+        const pStart = this._sampleOvalPoint(1000, 0.5, geom, profile);
+        const pStraightStart = this._sampleOvalPoint(profile.straightLen, 0.5, geom, profile);
+        const pFinish = this._sampleOvalPoint(0, 0.5, geom, profile);
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = turfBandCol;
+        ctx.lineWidth = trackWidth;
         ctx.beginPath();
-        ctx.arc(px, barY, r.isPlayer ? 5 : r.isBacked ? 4.2 : 3, 0, Math.PI * 2);
-        ctx.fillStyle = r.isPlayer ? '#38bdf8' : r.isBacked ? '#fbbf24' : r.horse.silk.primary;
+        ctx.moveTo(pStart.x, pStart.y);
+        ctx.lineTo(pFinish.x, pFinish.y);
+        ctx.stroke();
+
+        // 最後直路金色高亮
+        ctx.strokeStyle = 'rgba(251, 191, 36, 0.65)';
+        ctx.lineWidth = trackWidth * 0.48;
+        ctx.beginPath();
+        ctx.moveTo(pStraightStart.x, pStraightStart.y);
+        ctx.lineTo(pFinish.x, pFinish.y);
+        ctx.stroke();
+      } else {
+        // 高亮首彎與最後大彎位 (頭馬正在轉哪個彎，哪個彎即刻閃耀青藍高光！)
+        ctx.save();
+        ctx.beginPath();
+        ctx.ellipse(cx - halfS, cy, rx, ry, 0, Math.PI * 0.5, Math.PI * 1.5, false);
+        ctx.strokeStyle = inHomeBend ? 'rgba(56, 189, 248, 0.85)' : 'rgba(56, 189, 248, 0.25)';
+        ctx.lineWidth = inHomeBend ? trackWidth * 0.64 : trackWidth * 0.30;
+        ctx.stroke();
+
+        if (inFirstBend) {
+          ctx.beginPath();
+          ctx.ellipse(cx + halfS, cy, rx, ry, 0, -Math.PI * 0.5, Math.PI * 0.5, false);
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.85)';
+          ctx.lineWidth = trackWidth * 0.64;
+          ctx.stroke();
+        }
+
+        // 金色最後直路 (頂部左 → 右)
+        ctx.beginPath();
+        ctx.moveTo(cx - halfS, cy - ry);
+        ctx.lineTo(cx + halfS, cy - ry);
+        ctx.strokeStyle = (leadRem > 0 && leadRem <= profile.straightLen) ? 'rgba(251, 191, 36, 0.92)' : 'rgba(251, 191, 36, 0.55)';
+        ctx.lineWidth = trackWidth * 0.45;
+        ctx.stroke();
+
+        // 順時針前進小箭咀 (對面直路中點向左 ←、最後直路中點向右 →)
+        ctx.fillStyle = 'rgba(255,255,255,0.65)';
+        ctx.font = `bold ${isNarrow ? 7 : 8}px sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.fillText('▶', cx, cy - ry + 2.8);
+        ctx.fillText('◀', cx, cy + ry + 2.8);
+        ctx.restore();
+      }
+
+      // 3. 起步閘廂標記 (綠白線) 與 終點線 (紅白線)
+      const pGate = this._sampleOvalPoint(dist, 0.5, geom, profile);
+      ctx.save();
+      ctx.strokeStyle = '#4ade80';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(pGate.x - pGate.nx * (trackWidth * 0.62), pGate.y - pGate.ny * (trackWidth * 0.62));
+      ctx.lineTo(pGate.x + pGate.nx * (trackWidth * 0.62), pGate.y + pGate.ny * (trackWidth * 0.62));
+      ctx.stroke();
+
+      // 終點線 (固定於頂部右側終點柱)
+      const pFin = this._sampleOvalPoint(0, 0.5, geom, profile);
+      ctx.strokeStyle = '#ef4444';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(pFin.x, pFin.y - trackWidth * 0.7);
+      ctx.lineTo(pFin.x, pFin.y + trackWidth * 0.7);
+      ctx.stroke();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([2.5, 2.5]);
+      ctx.beginPath();
+      ctx.moveTo(pFin.x, pFin.y - trackWidth * 0.7);
+      ctx.lineTo(pFin.x, pFin.y + trackWidth * 0.7);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+
+      // 4. 內場中央即時剩餘距離 + 賽道段落標籤 (與現場旁述完全同步！)
+      const remRounded = Math.max(0, Math.round(leadRem));
+      let stageLabel = '對面直路';
+      let stageCol = '#94a3b8';
+      if (remRounded <= 0) {
+        stageLabel = '🏁 已過終點';
+        stageCol = '#4ade80';
+      } else if (profile.isStraight) {
+        stageLabel = remRounded <= 400 ? '🔥 最後衝刺' : '⚡ 千米直路';
+        stageCol = remRounded <= 400 ? '#fbbf24' : '#38bdf8';
+      } else if (leadRem <= profile.straightLen) {
+        stageLabel = '🔥 最後直路';
+        stageCol = '#fbbf24';
+      } else if (inHomeBend) {
+        stageLabel = '🔄 轉最後彎';
+        stageCol = '#38bdf8';
+      } else if (inFirstBend) {
+        stageLabel = '🔄 轉過首彎';
+        stageCol = '#38bdf8';
+      } else if (leadRem > profile.lapLen) {
+        stageLabel = '🏇 經看台前';
+        stageCol = '#cbd5e1';
+      } else {
+        stageLabel = '🏇 對面直路';
+        stageCol = '#cbd5e1';
+      }
+
+      ctx.textAlign = 'center';
+      ctx.fillStyle = remRounded <= 400 ? '#fde047' : '#f8fafc';
+      ctx.font = `900 ${isNarrow ? 11.5 : 14}px ui-monospace, SFMono-Regular, monospace`;
+      ctx.fillText(remRounded > 0 ? `尚餘 ${remRounded}m` : 'FINISH', cx, cy + (isNarrow ? 1 : 2));
+      ctx.fillStyle = stageCol;
+      ctx.font = `bold ${isNarrow ? 8.5 : 10}px sans-serif`;
+      ctx.fillText(stageLabel, cx, cy + (isNarrow ? 12 : 16));
+
+      // 5. 繪製所有賽駒即時圓點 (依優先級排序：一般 AI -> 投注馬 -> 聯機對手 -> 自己座騎置頂！)
+      const drawRunners = [...engine.runners].sort((a, b) => {
+        const prio = (r) => r.isPlayer ? 4 : r.humanPlayerName ? 3 : r.isBacked ? 2 : 1;
+        return prio(a) - prio(b);
+      });
+
+      for (const r of drawRunners) {
+        const rRem = Math.max(0, dist - r.x);
+        const laneNorm = Math.max(0, Math.min(1, r.lane / Math.max(1, HKRaceEngine.NUM_LANES - 1)));
+        const pt = this._sampleOvalPoint(rRem, laneNorm, geom, profile);
+
+        const isMe = r.isPlayer;
+        const isOtherHuman = Boolean(r.humanPlayerName && !isMe);
+        const dotR = isMe
+          ? (isNarrow ? 4.2 : 5.2)
+          : (isOtherHuman || r.isBacked)
+            ? (isNarrow ? 3.5 : 4.4)
+            : (isNarrow ? 2.4 : 3.0);
+
+        if (isMe) {
+          // 自己座騎脈動光環
+          const pulse = 2.0 + Math.sin(engine.elapsedReal * 7) * 1.1;
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, dotR + pulse, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(56, 189, 248, 0.34)';
+          ctx.fill();
+        }
+
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, dotR, 0, Math.PI * 2);
+        ctx.fillStyle = isMe
+          ? '#38bdf8'
+          : isOtherHuman
+            ? '#10b981'
+            : r.isBacked
+              ? '#fbbf24'
+              : r.horse.silk.primary;
         ctx.fill();
-        if (r.isPlayer || r.isBacked) {
+
+        if (isMe || isOtherHuman || r.isBacked) {
           ctx.strokeStyle = '#ffffff';
-          ctx.lineWidth = 1.4;
+          ctx.lineWidth = isMe ? 1.6 : 1.2;
           ctx.stroke();
         }
       }
 
-      // 剩餘距離文字
-      const leader = engine.getLeader();
-      const rem = Math.max(0, Math.round(dist - leader.x));
-      ctx.fillStyle = '#e2e8f0';
-      ctx.font = 'bold 10px sans-serif';
-      ctx.textAlign = 'left';
-      ctx.fillText(`${engine.race.venue.shortName} ${dist}m`, mx + 10, my + 12);
-      ctx.textAlign = 'right';
-      ctx.fillStyle = rem <= 400 ? '#fbbf24' : '#94a3b8';
-      ctx.fillText(rem > 0 ? `尚餘 ${rem}m` : '已過終點', mx + mapW - 10, my + 12);
       ctx.restore();
     }
 

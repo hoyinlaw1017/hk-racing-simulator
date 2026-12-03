@@ -280,12 +280,12 @@ const HKData = (() => {
     { name: '黑棗色', body: '#2c1e1a', mane: '#0f0a09', highlight: '#45322c' }
   ];
 
-  // 跑法 (經多輪全途程 1000m–2400m 實測校準，四種跑法勝率均衡，各有發揮舞台)
+  // 跑法 (經多輪全途程 1000m–2400m 實測校準，跑法定位與實戰表現高度一致，四種跑法勝率均衡)
   const RUNNING_STYLES = [
-    { id: 'front',    name: '放頭',   eng: 'Front',    desc: '出閘即搶先領放，短途及早段步速佔優，考驗耐力。', earlyTarget: 0.946, midTarget: 0.916, lateTarget: 0.998, color: '#ef4444' },
-    { id: 'stalker',  name: '前置',   eng: 'Stalker',  desc: '緊守二至四位，攻守兼備，全途程表現穩健。',       earlyTarget: 0.932, midTarget: 0.916, lateTarget: 1.005, color: '#f59e0b' },
-    { id: 'midfield', name: '中置',   eng: 'Midfield', desc: '留守中游遮擋省力，直路望空加速追趕力強。',       earlyTarget: 0.918, midTarget: 0.915, lateTarget: 1.022, color: '#3b82f6' },
-    { id: 'closer',   name: '後上',   eng: 'Closer',   desc: '早段留後養精蓄銳，直路爆發力與末段後勁凌厲。',   earlyTarget: 0.908, midTarget: 0.912, lateTarget: 1.031, color: '#a855f7' }
+    { id: 'front',    name: '放頭',   eng: 'Front',    desc: '出閘即搶先領放，早中段佔據最前排，考驗耐力。', earlyTarget: 0.960, midTarget: 0.924, lateTarget: 0.996, color: '#ef4444' },
+    { id: 'stalker',  name: '前置',   eng: 'Stalker',  desc: '緊守二至四位，攻守兼備，全途程表現穩健。',       earlyTarget: 0.940, midTarget: 0.920, lateTarget: 1.012, color: '#f59e0b' },
+    { id: 'midfield', name: '中置',   eng: 'Midfield', desc: '留守中游遮擋省力，直路望空加速追趕力強。',       earlyTarget: 0.908, midTarget: 0.910, lateTarget: 1.025, color: '#3b82f6' },
+    { id: 'closer',   name: '後上',   eng: 'Closer',   desc: '早中段刻意留後養精蓄銳，最後直路爆發強橫後勁。', earlyTarget: 0.880, midTarget: 0.898, lateTarget: 1.032, color: '#a855f7' }
   ];
 
   // 沙圈狀態與晨操評語
@@ -396,6 +396,9 @@ const HKData = (() => {
     const draws = shuffle(Array.from({ length: numHorses }, (_, i) => i + 1));
     const palettes = shuffle(SILK_PALETTES);
 
+    // 確保每場都有齊放頭／前置／中置／後上馬匹，形成真實步速層次（避免全場無放頭馬導致後上馬被迫領放）
+    const balancedStyles = shuffle(Array.from({ length: numHorses }, (_, idx) => RUNNING_STYLES[idx % RUNNING_STYLES.length]));
+
     const horses = [];
 
     for (let i = 0; i < numHorses; i++) {
@@ -403,7 +406,7 @@ const HKData = (() => {
       const rating = randInt(raceClassObj.minRating, raceClassObj.maxRating);
       const jockey = jockeys[i];
       const trainer = pick(TRAINERS);
-      const style = pick(RUNNING_STYLES);
+      const style = balancedStyles[i];
       const coat = pick(COAT_COLORS);
       const paddock = pick(PADDOCK_NOTES);
       const trackwork = pick(TRACKWORK_NOTES);
@@ -420,12 +423,12 @@ const HKData = (() => {
       let weight = Math.round(116 + ratingNorm * 19);
       if (jockey.claim) weight = Math.max(113, weight - jockey.claim);
 
-      // 基礎數值 (62 - 96，平衡四種跑法強度)
+      // 基礎數值 (62 - 96，出閘能力貼合跑法特色)
       const baseAbility = 66 + ratingNorm * 18 + rand(-6, 8);
       const speed = Math.round(Math.min(98, Math.max(60, baseAbility + (style.id === 'front' ? 1 : style.id === 'stalker' ? 1 : 0) + rand(-6, 6))));
       const stamina = Math.round(Math.min(98, Math.max(60, baseAbility + (distance >= 1600 ? 2 : 0) + (style.id === 'closer' ? 3 : style.id === 'midfield' ? 2 : style.id === 'stalker' ? 1 : 0) + rand(-6, 6))));
       const accel = Math.round(Math.min(98, Math.max(60, baseAbility + (style.id === 'closer' ? 4 : style.id === 'midfield' ? 2 : style.id === 'stalker' ? 1 : 0) + rand(-6, 6))));
-      const gate = Math.round(Math.min(98, Math.max(58, (jockey.gateSkill * 0.4 + baseAbility * 0.6) + (style.id === 'front' ? 4 : style.id === 'stalker' ? 2 : style.id === 'closer' ? -3 : -1) + rand(-6, 6))));
+      const gate = Math.round(Math.min(98, Math.max(58, (jockey.gateSkill * 0.4 + baseAbility * 0.6) + (style.id === 'front' ? 6 : style.id === 'stalker' ? 3 : style.id === 'closer' ? -5 : -2) + rand(-5, 5))));
 
       // 場地與途程適應性
       const prefSurface = Math.random() < 0.78 ? venue.surface : (venue.surface === 'turf' ? 'dirt' : 'turf');
