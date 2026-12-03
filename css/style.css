@@ -34,8 +34,15 @@ body {
   background: radial-gradient(circle at top center, #0e2433 0%, var(--bg-deep) 65%);
   color: var(--text-main);
   min-height: 100vh;
+  min-height: 100dvh;
   line-height: 1.45;
   overflow-x: hidden;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: contain;
+}
+
+button, select, input[type="range"] {
+  touch-action: manipulation;
 }
 
 .hidden { display: none !important; }
@@ -1684,17 +1691,375 @@ kbd {
 .kpi-card span { display: block; font-size: 0.72rem; color: var(--text-sub); }
 .kpi-card strong { font-size: 1.05rem; color: var(--hk-gold-bright); }
 
-/* ==================== 響應式調整 ==================== */
+/* 手機底部浮動快捷列 (桌面隱藏) */
+.mobile-sticky-bar {
+  display: none;
+}
+
+/* ==================== 響應式與手機專屬適配 ==================== */
 @media (max-width: 1060px) {
   .lobby-grid, .results-grid { grid-template-columns: 1fr; }
   .race-stage-grid { grid-template-columns: 1fr; }
-  .live-leaderboard { height: 200px; }
-  .canvas-wrapper { height: 360px; }
+  .live-leaderboard { height: 185px; }
+  .canvas-wrapper { height: 350px; }
 }
 
-@media (max-width: 680px) {
-  .inspector-body { grid-template-columns: 1fr; }
+@media (max-width: 768px) {
+  .main-container {
+    padding: 10px 10px 84px;
+  }
+
+  /* 精簡手機頂部導覽列 */
+  .topbar {
+    padding: 8px 10px;
+    padding-top: max(8px, env(safe-area-inset-top));
+    gap: 8px;
+  }
+  .topbar-left, .topbar-right {
+    width: 100%;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .brand-emblem { width: 32px; height: 32px; font-size: 17px; }
+  .brand-title { font-size: 1rem; }
+  .brand-sub { display: none; }
+
+  .mode-switcher {
+    flex: 1;
+    max-width: 240px;
+    justify-content: center;
+  }
+  .mode-btn {
+    flex: 1;
+    padding: 7px 8px;
+    font-size: 0.78rem;
+    white-space: nowrap;
+  }
+
+  .venue-selector {
+    flex: 1;
+    min-width: 0;
+  }
+  .venue-selector select {
+    flex: 1;
+    min-width: 0;
+    padding: 7px 8px;
+    font-size: 0.78rem;
+  }
+  .career-pill { display: none; }
+  .wallet-pill { padding: 4px 9px; font-size: 0.8rem; }
+  .btn-icon, .btn-icon-text {
+    padding: 7px 9px;
+    font-size: 0.78rem;
+    min-height: 36px;
+  }
+
+  /* 賽事進行中自動收合多餘導覽列，讓手機一屏完整容納賽道與雙手按鍵！ */
+  body.is-racing .topbar {
+    padding: 5px 10px;
+    gap: 4px;
+  }
+  body.is-racing .topbar-right .venue-selector,
+  body.is-racing #btn-history,
+  body.is-racing .mode-switcher {
+    display: none;
+  }
+  body.is-racing .topbar-left,
+  body.is-racing .topbar-right {
+    width: auto;
+  }
+  body.is-racing .main-container {
+    padding: 6px 8px max(10px, env(safe-area-inset-bottom));
+  }
+
+  /* 賽前賽事資訊橫幅精簡 */
+  .race-banner {
+    padding: 10px 12px;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .race-title { font-size: 1.06rem; }
+  .race-banner-meta { gap: 5px; }
+  .meta-chip {
+    padding: 4px 8px;
+    font-size: 0.75rem;
+  }
+
+  /* 手機版排位表：隱藏次要欄位避免左右捲動，確保一屏清晰可點 */
+  .racecard-table th.col-wt,
+  .racecard-table td:nth-child(5),
+  .racecard-table th.col-form,
+  .racecard-table td:nth-child(7),
+  .racecard-table th:nth-child(9),
+  .racecard-table td:nth-child(9) {
+    display: none;
+  }
+  .racecard-table th, .racecard-table td {
+    padding: 8px 5px;
+    font-size: 0.8rem;
+  }
+  .horse-name { font-size: 0.86rem; }
+  .paddock-mini { font-size: 0.68rem; }
+  .odds-box { min-width: 40px; padding: 3px 5px; font-size: 0.82rem; }
+  .btn-table-act {
+    padding: 7px 9px;
+    font-size: 0.76rem;
+    min-height: 34px;
+  }
+
+  /* 馬匹分析卡 */
+  .inspector-body { grid-template-columns: 1fr; gap: 10px; }
+  .inspector-card { padding: 12px; }
+
+  /* 投注終端機大按鈕化 (手指友善 >= 44px) */
+  .side-panel > *:not(.card-header) { margin-left: 12px; margin-right: 12px; }
+  .bet-type-tabs {
+    grid-template-columns: repeat(5, 1fr);
+    gap: 4px;
+  }
+  .bet-tab {
+    padding: 9px 2px;
+    font-size: 0.74rem;
+    min-height: 40px;
+  }
+  .horse-number-grid {
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+  }
+  .num-pick-btn {
+    padding: 12px 0;
+    font-size: 1rem;
+    min-height: 46px;
+  }
+  .stake-chips {
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+  }
+  .stake-chip {
+    padding: 10px 4px;
+    font-size: 0.82rem;
+    min-height: 40px;
+  }
+  .input-prefix-wrap input { padding: 10px 0; font-size: 1rem; }
+
+  /* 手機大堂底部浮動快捷列 */
+  .mobile-sticky-bar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 35;
+    display: flex;
+    gap: 8px;
+    padding: 8px 12px max(10px, env(safe-area-inset-bottom));
+    background: rgba(7, 17, 26, 0.94);
+    backdrop-filter: blur(10px);
+    border-top: 1px solid var(--border-gold);
+    box-shadow: 0 -6px 20px rgba(0, 0, 0, 0.5);
+  }
+  .mobile-bar-sub {
+    flex: 1;
+    padding: 11px 10px;
+    font-size: 0.86rem;
+  }
+  .mobile-bar-cta {
+    flex: 1.35;
+    padding: 11px 12px;
+    font-size: 0.92rem;
+  }
+
+  /* ===== 直播賽道與手機雙手手掣佈局 (單屏免捲動！) ===== */
+  .race-broadcast-bar {
+    padding: 6px 10px;
+    gap: 6px;
+    margin-bottom: 6px;
+  }
+  .broadcast-badge { font-size: 0.68rem; padding: 3px 6px; }
+  .commentary-text { font-size: 0.8rem; }
+  .voice-select { display: none; }
+  .broadcast-clock { font-size: 0.84rem; padding: 3px 7px; }
+
+  .race-stage-grid {
+    gap: 6px;
+    margin-bottom: 6px;
+  }
+  .canvas-wrapper {
+    height: clamp(220px, 38dvh, 320px);
+  }
+  .canvas-toast {
+    font-size: 0.88rem;
+    padding: 6px 14px;
+    top: 16%;
+  }
+
+  /* 即時排名轉為緊湊橫向捲動條，唔會把按鍵推落畫面外！ */
+  .live-leaderboard {
+    height: auto;
+    border-radius: 8px;
+  }
+  .live-leaderboard .lb-header { display: none; }
+  .live-leaderboard .lb-list {
+    flex-direction: row;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding: 5px 6px;
+    gap: 6px;
+    -webkit-overflow-scrolling: touch;
+  }
+  .live-leaderboard .lb-item {
+    flex: 0 0 auto;
+    padding: 5px 8px;
+    font-size: 0.75rem;
+    white-space: nowrap;
+  }
+
+  /* 騎師手機雙拇指操控區 */
+  .race-bottom-deck {
+    padding: 10px 10px max(12px, env(safe-area-inset-bottom));
+  }
+  .jockey-hud {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .hud-meters {
+    min-width: 0;
+    gap: 6px;
+  }
+  .hud-mount-info {
+    gap: 6px;
+    font-size: 0.8rem;
+  }
+  .rank-pill { padding: 2px 7px; font-size: 0.78rem; }
+  .speed-pill { font-size: 0.78rem; }
+  .status-tag { font-size: 0.72rem; padding: 2px 7px; }
+  #btn-toggle-fpv-live { padding: 4px 8px; font-size: 0.74rem; margin-left: auto; }
+
+  .meter-row {
+    grid-template-columns: 64px 1fr 56px;
+    gap: 6px;
+    font-size: 0.74rem;
+  }
+  .stamina-track { height: 12px; }
+  .rhythm-track { height: 16px; }
+
+  /* 左右分佈拇指手掣：左邊方向十字鍵 + 右邊超大圓角打鞭鍵 */
+  .jockey-pad {
+    width: 100%;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    padding-top: 2px;
+  }
+  .pad-dpad {
+    gap: 6px;
+    flex: 1;
+    max-width: 210px;
+  }
+  .pad-mid-row {
+    width: 100%;
+    gap: 8px;
+    justify-content: center;
+  }
+  .pad-btn {
+    min-width: 0;
+    flex: 1;
+    min-height: 46px;
+    padding: 10px 8px;
+    font-size: 0.84rem;
+    border-radius: 12px;
+    touch-action: none;
+    background: linear-gradient(180deg, #1d3a52, #122638);
+    box-shadow: 0 3px 0 rgba(0, 0, 0, 0.45);
+  }
+  #pad-top, #pad-bottom {
+    width: 62%;
+    flex: none;
+  }
+  .pad-btn.active {
+    transform: translateY(2px);
+    box-shadow: 0 1px 0 rgba(0, 0, 0, 0.45);
+  }
+
+  .pad-action-btn {
+    width: 120px;
+    height: 120px;
+    border-radius: 24px;
+    flex-shrink: 0;
+    touch-action: none;
+    box-shadow: 0 6px 20px rgba(245, 158, 11, 0.45), inset 0 2px 0 rgba(255, 255, 255, 0.35);
+  }
+  .pad-action-icon { font-size: 1.8rem; }
+  .pad-action-text { font-size: 1rem; }
+  .pad-action-key { display: none; }
+
+  /* 公眾觀賽手機底部控制台 */
+  .betting-hud {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .betting-hud-right {
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .chip-btn {
+    padding: 8px 10px;
+    font-size: 0.78rem;
+    min-height: 36px;
+  }
+
+  /* 賽果與終點影相、重播彈窗手機適配 */
+  .results-header-banner { padding: 14px; }
+  .results-actions { width: 100%; }
+  .results-actions button { flex: 1; font-size: 0.86rem; padding: 10px 12px; }
+  .results-table th:nth-child(5),
+  .results-table td:nth-child(5),
+  .results-table th:nth-child(8),
+  .results-table td:nth-child(8) {
+    display: none;
+  }
+  .results-table th, .results-table td { padding: 7px 5px; font-size: 0.78rem; }
+
   .summary-kpi-grid { grid-template-columns: repeat(2, 1fr); }
-  .jockey-hud { flex-direction: column; align-items: stretch; }
-  .jockey-pad { justify-content: center; }
+
+  /* 重播彈窗全屏化 */
+  .modal-backdrop { padding: 6px; }
+  .modal-replay-dialog {
+    max-height: 96dvh;
+    border-radius: 12px;
+  }
+  .replay-stage-grid {
+    grid-template-columns: 1fr;
+    padding: 8px 10px 4px;
+    gap: 6px;
+  }
+  .replay-canvas-wrap { height: clamp(210px, 38dvh, 300px); }
+  .replay-leaderboard { height: auto; }
+  .replay-leaderboard .lb-header { display: none; }
+  .replay-leaderboard .lb-list {
+    flex-direction: row;
+    overflow-x: auto;
+    padding: 4px 6px;
+    gap: 6px;
+  }
+  .replay-leaderboard .lb-item { flex: 0 0 auto; white-space: nowrap; }
+  .replay-controls-deck { padding: 8px 10px 12px; gap: 8px; }
+  .replay-toolbar { gap: 6px; }
+  .replay-scrubber-row input[type="range"] { height: 28px; }
+}
+
+/* 手機橫屏特別優化 (橫拎手機玩第一人稱超爽！) */
+@media (max-height: 500px) and (orientation: landscape) {
+  body.is-racing .topbar { display: none; }
+  body.is-racing .race-broadcast-bar { padding: 4px 10px; margin-bottom: 4px; }
+  body.is-racing .live-leaderboard { display: none; }
+  body.is-racing .canvas-wrapper { height: calc(100dvh - 150px); min-height: 175px; }
+  body.is-racing .race-bottom-deck { padding: 6px 10px; }
+  body.is-racing .jockey-hud { flex-direction: row; align-items: center; gap: 10px; }
+  body.is-racing .hud-mount-info { display: none; }
+  body.is-racing .pad-btn { min-height: 34px; padding: 4px 8px; font-size: 0.74rem; }
+  body.is-racing .pad-action-btn { width: 92px; height: 78px; border-radius: 14px; }
+  body.is-racing .pad-action-icon { font-size: 1.2rem; }
+  body.is-racing .pad-action-text { font-size: 0.82rem; }
 }
