@@ -109,8 +109,89 @@ const HKData = (() => {
         { postTime: '22:15', venueId: 'hv_turf', distance: 1800, cls: '國際三級賽', tag: 'G3', minRating: 90,  maxRating: 116, prize: 4200000,  name: '一月盃' },
         { postTime: '22:50', venueId: 'hv_turf', distance: 1200, cls: '第二班',     tag: 'C2', minRating: 75,  maxRating: 95,  prize: 2840000,  name: '維多利亞讓賽' }
       ]
+    },
+    {
+      id: 'st_random',
+      name: '沙田日賽・隨機賽程日',
+      venueLabel: '沙田日賽 (隨機)',
+      isNight: false,
+      isRandom: true,
+      randomType: 'shatin',
+      desc: '完全隨機編排 8 場沙田賽事！隨機抽籤草地（1000m 直路至 2400m 長途）與全天候泥地（1200m／1650m／1800m）及不同班次盃賽。',
+      races: []
+    },
+    {
+      id: 'hv_random',
+      name: '跑馬地夜賽・隨機賽程日',
+      venueLabel: '跑馬地夜賽 (隨機)',
+      isNight: true,
+      isRandom: true,
+      randomType: 'happyvalley',
+      desc: '完全隨機編排 8 場跑馬地谷草夜賽！隨機抽籤 1000m、1200m、1650m、1800m 及 2200m 途程與第一至五班夜賽盃賽。',
+      races: []
     }
   ];
+
+  // 隨機賽程專用：依途程與場地配對的貼切香港地名／賽事名（確保名稱與途程吻合）
+  const RANDOM_CLASS_POOL = [
+    { cls: '第五班',     tag: 'C5', minRating: 15,  maxRating: 40,  prize: 875000  },
+    { cls: '第四班',     tag: 'C4', minRating: 40,  maxRating: 60,  prize: 1170000 },
+    { cls: '第三班',     tag: 'C3', minRating: 60,  maxRating: 80,  prize: 1860000 },
+    { cls: '第二班',     tag: 'C2', minRating: 75,  maxRating: 95,  prize: 2840000 },
+    { cls: '第一班',     tag: 'C1', minRating: 85,  maxRating: 110, prize: 3720000 },
+    { cls: '國際三級賽', tag: 'G3', minRating: 92,  maxRating: 118, prize: 4200000 }
+  ];
+
+  const ST_AREAS = ['大埔', '火炭', '馬鞍山', '城門河', '獅子山', '吐露港', '西貢', '沙田', '大圍', '烏溪沙', '彭福公園', '八仙嶺'];
+  const HV_AREAS = ['銅鑼灣', '灣仔', '中環', '跑馬地', '太平山', '赤柱', '淺水灣', '堅尼地城', '維多利亞', '金鐘', '太古', '北角'];
+
+  function buildRandomMeetingSpecs(randomType) {
+    const isHV = randomType === 'happyvalley';
+    const postTimes = isHV
+      ? ['19:15', '19:45', '20:15', '20:45', '21:15', '21:45', '22:15', '22:50']
+      : ['12:45', '13:15', '13:50', '14:25', '15:00', '15:35', '16:10', '16:45'];
+    const areas = shuffle(isHV ? HV_AREAS : ST_AREAS);
+
+    return postTimes.map((postTime, i) => {
+      const venueId = isHV
+        ? 'hv_turf'
+        : (Math.random() < 0.25 ? 'st_dirt' : 'st_turf');
+      const venueObj = VENUES.find(v => v.id === venueId);
+      const distance = pick(venueObj.distances);
+      // 隨機班次 (G3 盃賽約 15% 機率出現)
+      const clsObj = Math.random() < 0.15
+        ? RANDOM_CLASS_POOL[5]
+        : pick(RANDOM_CLASS_POOL.slice(0, 5));
+
+      // 依真實途程決定精準賽事後綴，杜絕名稱與途程不符
+      let distSuffix = '讓賽';
+      if (venueId === 'st_dirt') {
+        distSuffix = distance <= 1200 ? '泥地短途讓賽' : '全天候泥地讓賽';
+      } else if (venueId === 'st_turf' && distance === 1000) {
+        distSuffix = clsObj.tag === 'G3' ? '直路短途盃' : '直路讓賽';
+      } else if (distance <= 1200) {
+        distSuffix = clsObj.tag === 'G3' ? '短途錦標' : '短途讓賽';
+      } else if (distance === 1600) {
+        distSuffix = clsObj.tag === 'G3' ? '一哩錦標' : '一哩讓賽';
+      } else if (distance >= 2000) {
+        distSuffix = clsObj.tag === 'G3' ? '長途盃' : '長途讓賽';
+      } else if (clsObj.tag === 'G3' || clsObj.tag === 'C1') {
+        distSuffix = '錦標盃';
+      }
+
+      return {
+        postTime,
+        venueId,
+        distance,
+        cls: clsObj.cls,
+        tag: clsObj.tag,
+        minRating: clsObj.minRating,
+        maxRating: clsObj.maxRating,
+        prize: clsObj.prize,
+        name: `${areas[i % areas.length]}${distSuffix}`
+      };
+    });
+  }
 
   // 場地狀況 (Going)
   const GOINGS = {
@@ -451,7 +532,7 @@ const HKData = (() => {
     };
   }
 
-  // 生成完整本日 HKJC 賽馬日（共 8 場，全場同日草地/泥地場地狀況一致）
+  // 生成完整本日 HKJC 賽馬日（共 8 場，支援固定經典賽日及沙田/跑馬地完全隨機賽日）
   function generateRaceMeeting(templateId = 'hkir', meetingNumber = 1) {
     const tpl = MEETING_TEMPLATES.find(t => t.id === templateId) || MEETING_TEMPLATES[0];
     // 當天草地與泥地各有統一場地掛牌 (貼近真實馬會同日掛牌習慣)
@@ -459,7 +540,8 @@ const HKData = (() => {
       turf: pick(GOINGS.turf),
       dirt: pick(GOINGS.dirt)
     };
-    const races = tpl.races.map((spec, idx) => generateRace(idx + 1, spec.venueId, spec, sharedGoings));
+    const specs = tpl.isRandom ? buildRandomMeetingSpecs(tpl.randomType) : tpl.races;
+    const races = specs.map((spec, idx) => generateRace(idx + 1, spec.venueId, spec, sharedGoings));
     return {
       meetingNumber,
       templateId: tpl.id,

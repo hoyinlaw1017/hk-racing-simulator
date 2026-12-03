@@ -373,7 +373,7 @@
     const m = state.meeting;
     $('schedule-venue-tag').textContent = m.venueLabel;
     $('schedule-meeting-name').textContent = `📅 本日賽程表：${m.name}（共 ${m.races.length} 場）`;
-    const goingText = m.templateId === 'happyvalley'
+    const goingText = m.isNight
       ? `跑馬地草地：${m.sharedGoings.turf.name}`
       : `沙田草地：${m.sharedGoings.turf.name} ｜ 全天候泥地：${m.sharedGoings.dirt.name}`;
     $('schedule-going-summary').textContent = goingText;
