@@ -39,6 +39,13 @@ const HKBetting = (() => {
       eng: 'TRIO',
       pickCount: 3,
       desc: '選中前 3 名馬匹（毋須順序），高倍回報！'
+    },
+    ALLUP: {
+      code: 'ALLUP',
+      name: '過關',
+      eng: 'ALL UP',
+      pickCount: 0,
+      desc: '混合過關 (2串1 / 3串1 / 4串1)：跨場串聯 2–4 場獨贏或位置，倍數相乘博取巨額派彩！'
     }
   };
 
@@ -178,10 +185,86 @@ const HKBetting = (() => {
     };
   }
 
+  // ==================== 混合過關 (All-Up / Parlay) 引擎 ====================
+  // 計算多關相乘預計總倍數 (依當下最新賠率實時估算)
+  function estimateAllUpMultiplier(meeting, legs) {
+    if (!meeting || !legs || legs.length < 2) return 0;
+    let mult = 1;
+    for (const leg of legs) {
+      const race = meeting.races.find(r => r.raceNumber === leg.raceNumber);
+      if (!race) return 0;
+      const h = race.horses.find(x => x.number === leg.horseNumber);
+      if (!h) return 0;
+      const odds = leg.pool === 'PLACE' ? h.placeOdds : h.winOdds;
+      mult *= odds;
+    }
+    return Math.round(mult * 10) / 10;
+  }
+
+  // 每場完賽後，自動檢核所有進行中的過關注單並派彩
+  function evaluateAllUpAfterRace(allUpTickets, raceNumber, dividends) {
+    const newlyWon = [];
+    const progressed = [];
+    const newlyLost = [];
+    let totalPayout = 0;
+
+    for (const ticket of allUpTickets) {
+      if (ticket.status !== 'active') continue;
+      const leg = ticket.legs.find(l => l.raceNumber === raceNumber && l.status === 'pending');
+      if (!leg) continue;
+
+      let legWon = false;
+      let actualMult = 0;
+
+      if (leg.pool === 'WIN') {
+        if (dividends.win.horse.number === leg.horseNumber) {
+          legWon = true;
+          actualMult = dividends.win.dividend / 10;
+        }
+      } else if (leg.pool === 'PLACE') {
+        const hit = dividends.place.find(p => p.horse.number === leg.horseNumber);
+        if (hit) {
+          legWon = true;
+          actualMult = hit.dividend / 10;
+        }
+      }
+
+      if (legWon) {
+        leg.status = 'won';
+        leg.actualMult = Math.round(actualMult * 10) / 10;
+        ticket.accumulatedMult = (ticket.accumulatedMult || 1) * actualMult;
+
+        const remaining = ticket.legs.filter(l => l.status === 'pending').length;
+        if (remaining === 0) {
+          ticket.status = 'won';
+          ticket.payout = Math.round(ticket.stake * ticket.accumulatedMult);
+          totalPayout += ticket.payout;
+          newlyWon.push(ticket);
+        } else {
+          progressed.push({ ticket, leg, remaining });
+        }
+      } else {
+        leg.status = 'lost';
+        ticket.status = 'lost';
+        ticket.payout = 0;
+        newlyLost.push({ ticket, leg });
+      }
+    }
+
+    return {
+      newlyWon,
+      progressed,
+      newlyLost,
+      totalPayout
+    };
+  }
+
   return {
     BET_TYPES,
     estimateOdds,
     calculateOfficialDividends,
-    settleTickets
+    settleTickets,
+    estimateAllUpMultiplier,
+    evaluateAllUpAfterRace
   };
 })();
