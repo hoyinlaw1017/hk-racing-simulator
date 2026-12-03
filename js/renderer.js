@@ -1,0 +1,2068 @@
+// ============================================================
+// 香江駿馬 - 2.5D HTML5 Canvas 賽事渲染引擎 (renderer.js)
+// 支援：沙田草地日賽、跑馬地夜賽、沙田全天候泥地、動態馬匹與綵衣
+// ============================================================
+
+const HKRaceRenderer = (() => {
+  const PIXELS_PER_METER = 18.5; // 視覺速度感比例
+
+  class RaceRenderer {
+    constructor(canvas) {
+      this.canvas = canvas;
+      this.ctx = canvas.getContext('2d');
+      this.cameraX = 0; // 畫面左側對應的賽道距離 (米)
+      this.viewMode = 'side'; // 'side' | 'fpv' (騎師第一人稱視角)
+      this.fpvRoll = 0;
+      this.fpvCurve = 0;
+      this.fpvGateOpenAnim = 0;
+      this.skylineBuildings = this._generateSkyline();
+      this.stars = Array.from({ length: 55 }, () => ({
+        x: Math.random(),
+        y: Math.random() * 0.32,
+        r: Math.random() * 1.6 + 0.5,
+        twinkle: Math.random() * Math.PI * 2
+      }));
+    }
+
+    setViewMode(mode) {
+      if (mode === 'fpv' || mode === 'chase' || mode === 'side') {
+        this.viewMode = mode;
+      } else {
+        this.viewMode = 'side';
+      }
+    }
+
+    getViewMode() {
+      return this.viewMode;
+    }
+
+    _generateSkyline() {
+      const buildings = [];
+      let x = 0;
+      for (let i = 0; i < 45; i++) {
+        const w = 26 + Math.random() * 44;
+        const h = 45 + Math.random() * 115;
+        const hasSpire = Math.random() < 0.22;
+        const hue = 210 + Math.random() * 25;
+        const windows = [];
+        for (let wy = 8; wy < h - 10; wy += 9) {
+          for (let wx = 5; wx < w - 7; wx += 8) {
+            if (Math.random() < 0.62) {
+              windows.push({ wx, wy, warm: Math.random() < 0.7 });
+            }
+          }
+        }
+        buildings.push({ x, w, h, hasSpire, hue, windows });
+        x += w + 4 + Math.random() * 10;
+      }
+      return { list: buildings, totalWidth: x };
+    }
+
+    resize() {
+      const parent = this.canvas.parentElement;
+      if (!parent) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const rect = parent.getBoundingClientRect();
+      if (rect.width < 10 || rect.height < 10) return;
+      this.canvas.width = Math.round(rect.width * dpr);
+      this.canvas.height = Math.round(rect.height * dpr);
+      this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      this.width = rect.width;
+      this.height = rect.height;
+    }
+
+    render(engine) {
+      if (!this.width || !this.height) this.resize();
+      if (this.viewMode === 'fpv' && engine.mode === 'jockey' && !engine.isReplay) {
+        this._renderFirstPerson(engine);
+        return;
+      }
+      if (this.viewMode === 'chase') {
+        this._renderThirdPersonChase(engine);
+        return;
+      }
+      const ctx = this.ctx;
+      const W = this.width;
+      const H = this.height;
+      const race = engine.race;
+      const venue = race.venue;
+
+      // 更新鏡頭位置 (平滑追蹤玩家座騎 / 選定關注馬 / 領先集團)
+      let focusRunner = null;
+      if (engine.mode === 'jockey') {
+        focusRunner = engine.getPlayerRunner();
+      } else if (engine.cameraTargetNum) {
+        focusRunner = engine.runners.find(r => r.horse.number === engine.cameraTargetNum);
+      }
+      if (!focusRunner) focusRunner = engine.getLeader();
+
+      const focusScreenRatio = engine.mode === 'jockey' ? 0.38 : 0.62;
+      const targetCamX = Math.max(-14, focusRunner.x - (W * focusScreenRatio) / PIXELS_PER_METER);
+      if (engine.phase === 'countdown') {
+        this.cameraX = -10;
+      } else {
+        this.cameraX += (targetCamX - this.cameraX) * 0.14;
+      }
+
+      // 跑道垂直區域幾何
+      const skyBottom = Math.round(H * 0.36);
+      const trackTop = skyBottom + 18;
+      const trackBottom = H - 24;
+      const trackH = trackBottom - trackTop;
+
+      // 1. 天空與香港地平線背景
+      this._drawBackground(ctx, W, H, skyBottom, venue, engine);
+
+      // 2. 跑道地面 (草地條紋 / 泥地紋理)
+      this._drawTrackSurface(ctx, W, trackTop, trackBottom, venue, race);
+
+      // 3. 距離柱、彎道標記、起點閘廂與終點線
+      this._drawTrackMarkers(ctx, W, trackTop, trackBottom, race, engine);
+
+      // 4. 內欄 (上緣白色護欄)
+      this._drawRail(ctx, W, trackTop - 5, true, venue.isNight);
+
+      // 5. 粒子 (草碎/泥塵/衝刺金光)
+      this._drawParticles(ctx, trackTop, trackH, engine.particles);
+
+      // 6. 依跑道深度 (lane 由小到大) 排序繪製馬匹，營造真實 2.5D 遮擋立體感
+      const drawOrder = [...engine.runners].sort((a, b) => a.lane - b.lane);
+      for (const r of drawOrder) {
+        this._drawHorseAndJockey(ctx, r, trackTop, trackH, venue.isNight, engine);
+      }
+
+      // 7. 外欄 (下緣白色護欄)
+      this._drawRail(ctx, W, trackBottom + 2, false, venue.isNight);
+
+      // 8. 迷你全程進度地圖
+      this._drawMiniMap(ctx, W, engine);
+
+      // 9. 終點影相慢動作濾鏡與紅線特效
+      if (engine.phase === 'photo_slowmo') {
+        this._drawPhotoFinishEffect(ctx, W, H);
+      }
+
+      // 10. 開閘倒數大字覆蓋層
+      if (engine.phase === 'countdown') {
+        this._drawCountdownOverlay(ctx, W, H, engine);
+      }
+      // 11. 重播電視台浮水印 (橫向第三人稱重播模式)
+      if (engine.isReplay) {
+        this._drawReplayWatermark(ctx, W, '📺 電視橫向第三人稱重播', engine);
+      }
+    }
+
+    // ============================================================
+    // 第三人稱背後追隨 3D 鏡頭 (Third-Person Chase Cam - 賽後重播專用)
+    // 鏡頭懸浮於焦點馬匹後方約 6.8 米、高 3.0 米處，完整俯瞰馬匹與對手走位！
+    // ============================================================
+    _renderThirdPersonChase(engine) {
+      const ctx = this.ctx;
+      const W = this.width;
+      const H = this.height;
+      const race = engine.race;
+      const venue = race.venue;
+
+      let focus = null;
+      if (engine.cameraTargetNum) {
+        focus = engine.runners.find(r => r.horse.number === engine.cameraTargetNum);
+      }
+      if (!focus) focus = engine.getLeader();
+      if (!focus) return;
+
+      const dist = race.distance;
+      const rem = dist - focus.x;
+      const straightLen = venue.straightLength;
+      const inBend = dist > 1000 && rem > straightLen && rem < straightLen + 380;
+
+      const targetCurve = inBend ? (0.42 + venue.turnTightness * 0.58) : 0;
+      this.fpvCurve += (targetCurve - this.fpvCurve) * 0.08;
+
+      // 攝影機位於焦點馬匹後方 6.8 米，跑道線平滑追隨焦點馬
+      const camZ = focus.x - 6.8;
+      const camLane = focus.lane * 0.72 + (HKRaceEngine.NUM_LANES * 0.5 - 0.5) * 0.28;
+      const horizonY = H * 0.34;
+      const vpX = W * 0.5 + this.fpvCurve * 65;
+      const focal = W * 0.66;
+      const camHeight = 3.15; // 第三人稱高視角，視野更開闊！
+      const laneSpacingWorld = 1.95;
+
+      const project = (worldLane, dz) => {
+        const zEff = Math.max(0.4, dz);
+        const scale = focal / (zEff + 2.4);
+        const bendShift = this.fpvCurve * (zEff * zEff) * 0.010;
+        const x = vpX + (worldLane - camLane) * laneSpacingWorld * scale + bendShift;
+        const y = horizonY + camHeight * scale;
+        return { x, y, scale };
+      };
+
+      // 1. 遠景天空與香港地平線
+      this._drawFpvSkyAndHorizon(ctx, W, H, horizonY, venue, engine);
+
+      // 2. 透視賽道地面切片
+      const leftEdgeLane = -0.55;
+      const rightEdgeLane = HKRaceEngine.NUM_LANES - 0.45;
+      const isDirt = venue.surface === 'dirt';
+
+      ctx.fillStyle = isDirt ? '#9a6b3b' : (venue.isNight ? '#0e4224' : '#165a31');
+      ctx.fillRect(0, horizonY - 2, W, H - horizonY + 10);
+
+      const zSlices = [];
+      for (let i = 0; i <= 42; i++) {
+        const t = i / 42;
+        zSlices.push(0.6 + Math.pow(t, 2.35) * 150);
+      }
+
+      for (let i = zSlices.length - 1; i > 0; i--) {
+        const dzFar = zSlices[i];
+        const dzNear = zSlices[i - 1];
+        const worldZMid = camZ + (dzFar + dzNear) * 0.5;
+
+        const pFarL = project(leftEdgeLane, dzFar);
+        const pFarR = project(rightEdgeLane, dzFar);
+        const pNearL = project(leftEdgeLane, dzNear);
+        const pNearR = project(rightEdgeLane, dzNear);
+
+        ctx.fillStyle = venue.isNight ? '#0a291a' : '#154d2b';
+        ctx.fillRect(0, pFarL.y, W, Math.max(1, pNearL.y - pFarL.y + 1));
+
+        const stripeAlt = Math.floor(worldZMid / 7) % 2 === 0;
+        if (isDirt) {
+          ctx.fillStyle = stripeAlt ? '#b98752' : '#c6955f';
+        } else if (venue.isNight) {
+          ctx.fillStyle = stripeAlt ? '#156236' : '#1b7742';
+        } else {
+          ctx.fillStyle = stripeAlt ? '#218248' : '#2a9856';
+        }
+
+        ctx.beginPath();
+        ctx.moveTo(pFarL.x, pFarL.y);
+        ctx.lineTo(pFarR.x, pFarR.y);
+        ctx.lineTo(pNearR.x, pNearR.y + 1);
+        ctx.lineTo(pNearL.x, pNearL.y + 1);
+        ctx.closePath();
+        ctx.fill();
+
+        // 終點格仔地線
+        if (camZ + dzNear <= dist && camZ + dzFar >= dist - 2.2) {
+          const cols = 14;
+          for (let c = 0; c < cols; c++) {
+            const u0 = c / cols;
+            const u1 = (c + 1) / cols;
+            ctx.fillStyle = c % 2 === 0 ? '#ffffff' : '#dc2626';
+            ctx.beginPath();
+            ctx.moveTo(pFarL.x + (pFarR.x - pFarL.x) * u0, pFarL.y);
+            ctx.lineTo(pFarL.x + (pFarR.x - pFarL.x) * u1, pFarR.y);
+            ctx.lineTo(pNearL.x + (pNearR.x - pNearL.x) * u1, pNearR.y);
+            ctx.lineTo(pNearL.x + (pNearR.x - pNearL.x) * u0, pNearL.y);
+            ctx.closePath();
+            ctx.fill();
+          }
+        }
+      }
+
+      // 3. 跑道虛線、左右 3D 護欄、距離柱及終點拱門
+      ctx.strokeStyle = isDirt ? 'rgba(255,255,255,0.16)' : 'rgba(255,255,255,0.14)';
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([8, 12]);
+      for (let l = 0.5; l < HKRaceEngine.NUM_LANES - 0.5; l += 1) {
+        ctx.beginPath();
+        for (let i = 0; i < zSlices.length; i += 2) {
+          const pt = project(l, zSlices[i]);
+          if (i === 0) ctx.moveTo(pt.x, pt.y);
+          else ctx.lineTo(pt.x, pt.y);
+        }
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+
+      this._drawFpvRails(ctx, project, camZ, leftEdgeLane, rightEdgeLane, venue.isNight);
+      this._drawFpvMarkersAndFinish(ctx, project, camZ, dist, leftEdgeLane, rightEdgeLane);
+
+      // 4. 繪製所有鏡頭前方馬匹 (包含焦點馬匹本人！依遠至近排序)
+      const visibleRunners = engine.runners
+        .filter(r => r.x - camZ > 1.2 && r.x - camZ < 145)
+        .sort((a, b) => (b.x - camZ) - (a.x - camZ));
+
+      for (const r of visibleRunners) {
+        const dz = r.x - camZ;
+        const proj = project(r.lane, dz);
+        const isFocus = r === focus;
+
+        // 焦點馬腳下顯示高亮追隨光環
+        if (isFocus) {
+          const ringS = proj.scale * 0.055;
+          ctx.save();
+          ctx.strokeStyle = r.isPlayer ? '#38bdf8' : '#fbbf24';
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.ellipse(proj.x, proj.y, 19 * ringS, 6 * ringS, 0, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // 重用 3D 背影馬匹繪製，並加上焦點高亮名牌
+        this._drawFpvRivalHorse(ctx, r, proj, dz, { lane: -99 }, venue.isNight);
+
+        // 若該馬正在打鞭，於第三人稱視角繪出揮鞭殘影
+        if (r.whipAnimTimer > 0) {
+          const s = proj.scale * 0.048;
+          ctx.save();
+          ctx.strokeStyle = '#fbbf24';
+          ctx.lineWidth = Math.max(1.5, 2.5 * s);
+          ctx.beginPath();
+          ctx.moveTo(proj.x + 8 * s, proj.y - 42 * s);
+          ctx.lineTo(proj.x + 22 * s, proj.y - 54 * s);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      // 5. 小地圖與重播浮水印
+      this._drawMiniMap(ctx, W, engine);
+      this._drawReplayWatermark(
+        ctx,
+        W,
+        `🐎 第三人稱背後追隨鏡頭｜焦點：${focus.horse.number}號「${focus.horse.name}」`,
+        engine
+      );
+    }
+
+    _drawReplayWatermark(ctx, W, subtitle, engine) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(10, 18, 28, 0.82)';
+      this._roundRect(ctx, 14, 12, 310, 44, 8);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(239, 68, 68, 0.7)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      // 閃爍紅點
+      const blink = Math.floor(performance.now() / 450) % 2 === 0;
+      ctx.fillStyle = blink ? '#ef4444' : '#991b1b';
+      ctx.beginPath();
+      ctx.arc(28, 26, 5, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#fbbf24';
+      ctx.font = 'bold 11.5px sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText(`REPLAY 賽事重播  ${engine.replaySpeedLabel || '1x'}`, 40, 30);
+
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '10.5px sans-serif';
+      ctx.fillText(subtitle, 22, 47);
+      ctx.restore();
+    }
+
+    // ============================================================
+    // 騎師第一人稱 3D 透視視角渲染 (First-Person Jockey View)
+    // ============================================================
+    _renderFirstPerson(engine) {
+      const ctx = this.ctx;
+      const W = this.width;
+      const H = this.height;
+      const race = engine.race;
+      const venue = race.venue;
+      const player = engine.getPlayerRunner();
+      if (!player) return;
+
+      const dist = race.distance;
+      const rem = dist - player.x;
+      const straightLen = venue.straightLength;
+      const inBend = dist > 1000 && rem > straightLen && rem < straightLen + 380;
+
+      // 平滑轉彎曲率與車身/騎姿傾斜感
+      const targetCurve = inBend ? (0.45 + venue.turnTightness * 0.65) : 0;
+      this.fpvCurve += (targetCurve - this.fpvCurve) * 0.05;
+
+      const targetRoll = engine.input.up ? -0.045 : engine.input.down ? 0.045 : 0;
+      this.fpvRoll += (targetRoll - this.fpvRoll) * 0.14;
+
+      // 開閘門展開動畫進度 (0=緊閉, 1=全開)
+      if (engine.phase === 'countdown') {
+        this.fpvGateOpenAnim = 0;
+      } else {
+        this.fpvGateOpenAnim = Math.min(1, this.fpvGateOpenAnim + 0.11);
+      }
+
+      const phase = player.stridePhase;
+      const speedRatio = Math.min(1.2, player.speed / 17.0);
+      const bobY = Math.sin(phase * 2) * (player.speed > 1 ? 6.5 * speedRatio : 0.8);
+      const bobX = Math.cos(phase) * (player.speed > 1 ? 2.5 * speedRatio : 0);
+
+      const horizonY = H * 0.37 + bobY * 0.55;
+      const vpX = W * 0.5 + bobX + this.fpvCurve * 65;
+      const focal = W * 0.64;
+      const camHeight = 2.05;
+      const laneSpacingWorld = 1.95; // 每條跑道世界寬度(米)
+      const camLane = player.lane;
+      const camZ = player.x;
+
+      // 3D 投影公式：將 (世界跑道線, 前方距離dz) 轉為螢幕座標
+      const project = (worldLane, dz) => {
+        const zEff = Math.max(0.35, dz);
+        const scale = focal / (zEff + 2.3);
+        const bendShift = this.fpvCurve * (zEff * zEff) * 0.011;
+        const x = vpX + (worldLane - camLane) * laneSpacingWorld * scale + bendShift;
+        const y = horizonY + camHeight * scale;
+        return { x, y, scale };
+      };
+
+      ctx.save();
+      // 轉線時微幅視覺傾斜 (增加策騎臨場感)
+      ctx.translate(W * 0.5, H * 0.5);
+      ctx.rotate(this.fpvRoll);
+      ctx.translate(-W * 0.5, -H * 0.5);
+
+      // 1. 遠景天空、香港高樓/山巒、看台
+      this._drawFpvSkyAndHorizon(ctx, W, H, horizonY, venue, engine);
+
+      // 2. 透視賽道地面切片 (由遠至近，剪草紋/泥地紋高速迎面掠過)
+      const leftEdgeLane = -0.55;
+      const rightEdgeLane = HKRaceEngine.NUM_LANES - 0.45;
+      const isDirt = venue.surface === 'dirt';
+
+      // 先鋪底草/泥色
+      ctx.fillStyle = isDirt ? '#9a6b3b' : (venue.isNight ? '#0e4224' : '#165a31');
+      ctx.fillRect(-40, horizonY - 2, W + 80, H - horizonY + 50);
+
+      // 生成非線性 Z 深度切層 (近密遠疏)
+      const zSlices = [];
+      for (let i = 0; i <= 42; i++) {
+        const t = i / 42;
+        zSlices.push(0.45 + Math.pow(t, 2.35) * 145);
+      }
+
+      for (let i = zSlices.length - 1; i > 0; i--) {
+        const dzFar = zSlices[i];
+        const dzNear = zSlices[i - 1];
+        const worldZMid = camZ + (dzFar + dzNear) * 0.5;
+
+        const pFarL = project(leftEdgeLane, dzFar);
+        const pFarR = project(rightEdgeLane, dzFar);
+        const pNearL = project(leftEdgeLane, dzNear);
+        const pNearR = project(rightEdgeLane, dzNear);
+
+        // 場外草坡/看台基座
+        ctx.fillStyle = venue.isNight ? '#0a291a' : '#154d2b';
+        ctx.fillRect(-40, pFarL.y, W + 80, Math.max(1, pNearL.y - pFarL.y + 1));
+
+        // 賽道剪草紋條帶 (每 7 米交替深淺)
+        const stripeAlt = Math.floor(worldZMid / 7) % 2 === 0;
+        if (isDirt) {
+          ctx.fillStyle = stripeAlt ? '#b98752' : '#c6955f';
+        } else if (venue.isNight) {
+          ctx.fillStyle = stripeAlt ? '#156236' : '#1b7742';
+        } else {
+          ctx.fillStyle = stripeAlt ? '#218248' : '#2a9856';
+        }
+
+        ctx.beginPath();
+        ctx.moveTo(pFarL.x, pFarL.y);
+        ctx.lineTo(pFarR.x, pFarR.y);
+        ctx.lineTo(pNearR.x, pNearR.y + 1);
+        ctx.lineTo(pNearL.x, pNearL.y + 1);
+        ctx.closePath();
+        ctx.fill();
+
+        // 終點紅白格仔地線
+        if (camZ + dzNear <= dist && camZ + dzFar >= dist - 2.2) {
+          const cols = 14;
+          for (let c = 0; c < cols; c++) {
+            const u0 = c / cols;
+            const u1 = (c + 1) / cols;
+            const flx = pFarL.x + (pFarR.x - pFarL.x) * u0;
+            const frx = pFarL.x + (pFarR.x - pFarL.x) * u1;
+            const nlx = pNearL.x + (pNearR.x - pNearL.x) * u0;
+            const nrx = pNearL.x + (pNearR.x - pNearL.x) * u1;
+            ctx.fillStyle = c % 2 === 0 ? '#ffffff' : '#dc2626';
+            ctx.beginPath();
+            ctx.moveTo(flx, pFarL.y);
+            ctx.lineTo(frx, pFarR.y);
+            ctx.lineTo(nrx, pNearR.y);
+            ctx.lineTo(nlx, pNearL.y);
+            ctx.closePath();
+            ctx.fill();
+          }
+        }
+      }
+
+      // 3. 透視跑道虛線 (輔助判斷 7 條走線)
+      ctx.strokeStyle = isDirt ? 'rgba(255,255,255,0.16)' : 'rgba(255,255,255,0.14)';
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([8, 12]);
+      for (let l = 0.5; l < HKRaceEngine.NUM_LANES - 0.5; l += 1) {
+        ctx.beginPath();
+        for (let i = 0; i < zSlices.length; i += 2) {
+          const pt = project(l, zSlices[i]);
+          if (i === 0) ctx.moveTo(pt.x, pt.y);
+          else ctx.lineTo(pt.x, pt.y);
+        }
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+
+      // 4. 左右兩側 3D 白色護欄 (左=內欄慳位, 右=外疊望空)
+      this._drawFpvRails(ctx, project, camZ, leftEdgeLane, rightEdgeLane, venue.isNight);
+
+      // 5. 距離柱 (200m/400m/600m...) 與 終點拱門凱旋柱
+      this._drawFpvMarkersAndFinish(ctx, project, camZ, dist, leftEdgeLane, rightEdgeLane);
+
+      // 6. 依遠至近繪製前方對手馬匹 (3D 背影/斜後方奔馳視角)
+      const aheadRunners = engine.runners
+        .filter(r => !r.isPlayer && r.x - camZ > 0.7 && r.x - camZ < 140)
+        .sort((a, b) => (b.x - camZ) - (a.x - camZ));
+
+      for (const r of aheadRunners) {
+        this._drawFpvRivalHorse(ctx, r, project(r.lane, r.x - camZ), r.x - camZ, player, venue.isNight);
+      }
+
+      // 7. 飛濺草碎/泥塵粒子
+      for (const pt of engine.particles) {
+        const dz = pt.x - camZ;
+        if (dz < 0.6 || dz > 55) continue;
+        const proj = project(pt.lane, dz);
+        const rSize = Math.max(1.2, pt.size * proj.scale * 0.032);
+        ctx.globalAlpha = Math.max(0, pt.life / pt.maxLife) * 0.85;
+        ctx.fillStyle = pt.color;
+        ctx.beginPath();
+        ctx.arc(proj.x, proj.y - rSize * 1.8, rSize, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+
+      // 8. 起步閘廂金屬門 (倒數時橫亙眼前，開閘瞬間左右彈開！)
+      const gateDz = 1.6 - camZ;
+      if (gateDz > -2 && camZ < 6) {
+        this._drawFpvStartingGate(ctx, W, H, this.fpvGateOpenAnim);
+      }
+
+      // 9. 前景：自己座騎嘅馬頸、馬頭、雙耳、鬃毛、韁繩、騎師雙手與揮鞭動畫！
+      this._drawFpvOwnHorseAndHands(ctx, W, H, player, engine, bobX, bobY);
+
+      ctx.restore();
+
+      // 10. 速度線、遮擋氣流、塞車警告、側翼對手提示、小地圖、視角標章
+      this._drawFpvHudOverlays(ctx, W, H, player, engine);
+      this._drawMiniMap(ctx, W, engine);
+
+      if (engine.phase === 'photo_slowmo') {
+        this._drawPhotoFinishEffect(ctx, W, H);
+      }
+      if (engine.phase === 'countdown') {
+        this._drawCountdownOverlay(ctx, W, H, engine);
+      }
+    }
+
+    _drawFpvSkyAndHorizon(ctx, W, H, horizonY, venue, engine) {
+      const skyGrad = ctx.createLinearGradient(0, 0, 0, horizonY);
+      if (venue.isNight) {
+        skyGrad.addColorStop(0, '#050916');
+        skyGrad.addColorStop(0.6, '#0f1c38');
+        skyGrad.addColorStop(1, '#1f3154');
+      } else if (venue.surface === 'dirt') {
+        skyGrad.addColorStop(0, '#1e5082');
+        skyGrad.addColorStop(0.65, '#6ca3ca');
+        skyGrad.addColorStop(1, '#dfd0b0');
+      } else {
+        skyGrad.addColorStop(0, '#134e84');
+        skyGrad.addColorStop(0.6, '#4c99d4');
+        skyGrad.addColorStop(1, '#b6dcf5');
+      }
+      ctx.fillStyle = skyGrad;
+      ctx.fillRect(-40, -30, W + 80, horizonY + 35);
+
+      const shiftX = -this.fpvCurve * 90;
+
+      if (venue.isNight) {
+        // 繁星
+        for (const s of this.stars) {
+          const alpha = 0.4 + 0.5 * Math.sin(engine.elapsedReal * 2 + s.twinkle);
+          ctx.fillStyle = `rgba(255,255,240,${alpha.toFixed(2)})`;
+          ctx.beginPath();
+          ctx.arc(s.x * W, s.y * horizonY * 1.9, s.r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        // 跑馬地摩天大廈天際線環繞賽道上方
+        for (const b of this.skylineBuildings.list) {
+          const bx = ((b.x + shiftX) % (W + 160) + (W + 160)) % (W + 160) - 80;
+          const bh = b.h * 0.72;
+          const by = horizonY - bh;
+          ctx.fillStyle = '#0c1528';
+          ctx.fillRect(bx, by, b.w * 0.85, bh + 4);
+          for (const win of b.windows) {
+            if (win.wy * 0.72 < bh - 8) {
+              ctx.fillStyle = win.warm ? 'rgba(251, 191, 36, 0.7)' : 'rgba(125, 211, 252, 0.55)';
+              ctx.fillRect(bx + win.wx * 0.8, by + win.wy * 0.72, 3, 4);
+            }
+          }
+        }
+        // 夜賽巨型射燈光暈
+        [W * 0.18, W * 0.82].forEach(lx => {
+          const glow = ctx.createRadialGradient(lx, horizonY - 58, 4, lx, horizonY - 20, 120);
+          glow.addColorStop(0, 'rgba(254, 249, 195, 0.55)');
+          glow.addColorStop(1, 'rgba(254, 249, 195, 0)');
+          ctx.fillStyle = glow;
+          ctx.beginPath();
+          ctx.arc(lx, horizonY - 50, 120, 0, Math.PI * 2);
+          ctx.fill();
+        });
+      } else {
+        // 沙田遠山輪廓 (獅子山/八仙嶺)
+        ctx.fillStyle = venue.surface === 'dirt' ? '#586d63' : '#3a6f59';
+        ctx.beginPath();
+        ctx.moveTo(-40, horizonY + 5);
+        for (let x = -40; x <= W + 60; x += 35) {
+          const ridge = Math.sin((x - shiftX) * 0.008) * 28 + Math.cos((x - shiftX) * 0.02) * 14 + 34;
+          ctx.lineTo(x, horizonY - ridge);
+        }
+        ctx.lineTo(W + 60, horizonY + 5);
+        ctx.closePath();
+        ctx.fill();
+
+        // 遠處沙田馬場綠頂大看台剪影
+        ctx.fillStyle = '#e2e8f0';
+        ctx.fillRect(W * 0.62 + shiftX * 0.5, horizonY - 26, W * 0.42, 26);
+        ctx.fillStyle = '#0c4a38';
+        ctx.fillRect(W * 0.60 + shiftX * 0.5, horizonY - 33, W * 0.46, 8);
+      }
+    }
+
+    _drawFpvRails(ctx, project, camZ, leftLane, rightLane, isNight) {
+      const railColor = isNight ? '#e2e8f0' : '#ffffff';
+      const postSpacing = 6; // 每 6 米一支護欄柱
+      const firstPostZ = Math.ceil(camZ / postSpacing) * postSpacing;
+
+      [leftLane, rightLane].forEach((edgeLane, sideIdx) => {
+        // 連續白欄頂部橫桿
+        ctx.strokeStyle = railColor;
+        ctx.lineWidth = 3.2;
+        ctx.beginPath();
+        for (let dz = 1.0; dz <= 125; dz += (dz < 18 ? 1.5 : 6)) {
+          const p = project(edgeLane, dz);
+          const railH = p.scale * 0.92;
+          if (dz === 1.0) ctx.moveTo(p.x, p.y - railH);
+          else ctx.lineTo(p.x, p.y - railH);
+        }
+        ctx.stroke();
+
+        // 護欄支柱 (由遠至近)
+        for (let z = firstPostZ + 114; z >= firstPostZ; z -= postSpacing) {
+          const dz = z - camZ;
+          if (dz < 0.8 || dz > 120) continue;
+          const p = project(edgeLane, dz);
+          const postH = p.scale * 0.95;
+          const postW = Math.max(1.5, p.scale * 0.085);
+          ctx.fillStyle = railColor;
+          ctx.fillRect(p.x - postW * 0.5, p.y - postH, postW, postH);
+        }
+      });
+    }
+
+    _drawFpvMarkersAndFinish(ctx, project, camZ, dist, leftLane, rightLane) {
+      // 距離柱 (每 200 米，豎立在內欄左側)
+      for (let m = 200; m < dist; m += 200) {
+        const dz = m - camZ;
+        if (dz < 1.2 || dz > 130) continue;
+        const p = project(leftLane - 0.35, dz);
+        const poleH = p.scale * 2.1;
+        const boardW = p.scale * 1.1;
+        const boardH = p.scale * 0.52;
+        const rem = dist - m;
+
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillRect(p.x - Math.max(1, p.scale * 0.06), p.y - poleH, Math.max(2, p.scale * 0.12), poleH);
+        ctx.fillStyle = rem <= 400 ? '#dc2626' : '#0f5132';
+        ctx.fillRect(p.x - boardW * 0.5, p.y - poleH - boardH * 0.3, boardW, boardH);
+        if (dz < 55) {
+          ctx.fillStyle = '#ffffff';
+          ctx.font = `bold ${Math.max(8, Math.round(p.scale * 0.28))}px sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.fillText(`${rem}m`, p.x, p.y - poleH + boardH * 0.35);
+        }
+      }
+
+      // 終點凱旋門與紅金大柱
+      const fDz = dist - camZ;
+      if (fDz > 0.7 && fDz < 145) {
+        const pL = project(leftLane - 0.25, fDz);
+        const pR = project(rightLane + 0.25, fDz);
+        const archH = pL.scale * 3.8;
+        const pillarW = Math.max(3, pL.scale * 0.26);
+
+        // 左右終點大柱
+        ctx.fillStyle = '#dc2626';
+        ctx.fillRect(pL.x - pillarW * 0.5, pL.y - archH, pillarW, archH);
+        ctx.fillRect(pR.x - pillarW * 0.5, pR.y - archH, pillarW, archH);
+
+        // 頂部金色橫額
+        const bannerH = Math.max(6, pL.scale * 0.65);
+        ctx.fillStyle = '#0a4f3c';
+        ctx.fillRect(pL.x, pL.y - archH, pR.x - pL.x, bannerH);
+        ctx.strokeStyle = '#fbbf24';
+        ctx.lineWidth = Math.max(1.2, pL.scale * 0.06);
+        ctx.strokeRect(pL.x, pL.y - archH, pR.x - pL.x, bannerH);
+
+        if (fDz < 85) {
+          ctx.fillStyle = '#fbbf24';
+          ctx.font = `bold ${Math.max(9, Math.round(pL.scale * 0.36))}px sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.fillText('🏆 終點 FINISH 🏆', (pL.x + pR.x) * 0.5, pL.y - archH + bannerH * 0.72);
+        }
+      }
+      ctx.textAlign = 'left';
+    }
+
+    // 繪製前方對手馬匹 (3D 後方/斜後方奔馳視角)
+    _drawFpvRivalHorse(ctx, runner, proj, dz, player, isNight) {
+      const s = proj.scale * 0.048; // 基準縮放因子
+      if (s < 0.1) return;
+
+      const phase = runner.stridePhase;
+      const gallopBob = Math.sin(phase * 2) * 3.2 * s;
+      const coat = runner.horse.coat;
+      const silk = runner.horse.silk;
+
+      ctx.save();
+      ctx.translate(proj.x, proj.y);
+
+      // 地面陰影
+      ctx.fillStyle = isNight ? 'rgba(0,0,0,0.48)' : 'rgba(0,0,0,0.28)';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 14 * s, 4.5 * s, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // 雙後腿奔跑擺動
+      const leftKick = Math.sin(phase) * 8 * s;
+      const rightKick = Math.sin(phase + Math.PI * 0.85) * 8 * s;
+
+      const drawRearLeg = (ox, kick) => {
+        ctx.strokeStyle = coat.mane;
+        ctx.lineWidth = Math.max(1.5, 4.2 * s);
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(ox, -20 * s + gallopBob);
+        ctx.lineTo(ox * 1.05, -10 * s + kick * 0.5);
+        ctx.lineTo(ox * 0.95, -1 * s - Math.max(0, kick));
+        ctx.stroke();
+      };
+      drawRearLeg(-6.5 * s, leftKick);
+      drawRearLeg(6.5 * s, rightKick);
+
+      // 馬臀部與軀幹 (微透視拉長)
+      ctx.fillStyle = coat.body;
+      ctx.beginPath();
+      ctx.ellipse(0, -25 * s + gallopBob, 12.5 * s, 11 * s, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = coat.highlight;
+      ctx.beginPath();
+      ctx.ellipse(-2 * s, -29 * s + gallopBob, 7.5 * s, 4.5 * s, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // 飄動馬尾
+      const tailSway = Math.sin(phase * 2) * 4 * s;
+      ctx.strokeStyle = coat.mane;
+      ctx.lineWidth = Math.max(1.5, 4.5 * s);
+      ctx.beginPath();
+      ctx.moveTo(0, -27 * s + gallopBob);
+      ctx.quadraticCurveTo(tailSway, -17 * s, tailSway * 1.3, -10 * s);
+      ctx.stroke();
+
+      // 前方露出的馬耳輪廓
+      ctx.fillStyle = coat.body;
+      ctx.beginPath();
+      ctx.moveTo(-5 * s, -38 * s + gallopBob);
+      ctx.lineTo(-3 * s, -45 * s + gallopBob);
+      ctx.lineTo(-1 * s, -38 * s + gallopBob);
+      ctx.moveTo(1 * s, -38 * s + gallopBob);
+      ctx.lineTo(3 * s, -45 * s + gallopBob);
+      ctx.lineTo(5 * s, -38 * s + gallopBob);
+      ctx.fill();
+
+      // 鞍布號碼牌 (背側可見白底)
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(-11 * s, -31 * s + gallopBob, 22 * s, 6 * s);
+
+      // 騎師背影 (蹲伏於馬背上，穿著專屬綵衣！)
+      // 馬褲
+      ctx.fillStyle = '#f8fafc';
+      ctx.beginPath();
+      ctx.ellipse(0, -34 * s + gallopBob, 8 * s, 5 * s, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // 綵衣背部
+      ctx.fillStyle = silk.primary;
+      ctx.beginPath();
+      ctx.ellipse(0, -43 * s + gallopBob, 9.5 * s, 8 * s, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // 綵衣副色斜帶/條紋
+      ctx.strokeStyle = silk.secondary;
+      ctx.lineWidth = Math.max(1.2, 3 * s);
+      ctx.beginPath();
+      ctx.moveTo(-6 * s, -38 * s + gallopBob);
+      ctx.lineTo(6 * s, -48 * s + gallopBob);
+      ctx.stroke();
+      // 頭盔
+      ctx.fillStyle = silk.cap;
+      ctx.beginPath();
+      ctx.arc(0, -53 * s + gallopBob, 5.2 * s, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = Math.max(0.8, 1.2 * s);
+      ctx.stroke();
+
+      // 近距離對手編號名牌 (若正阻擋於玩家前方，顯示紅色警示框)
+      if (dz < 44) {
+        const isBlocking = dz < 4.5 && Math.abs(runner.lane - player.lane) < 0.6;
+        const labelY = -64 * s + gallopBob;
+        const fontSize = Math.max(9, Math.min(13, Math.round(9 + (44 - dz) * 0.1)));
+        ctx.font = `bold ${fontSize}px sans-serif`;
+        const text = `${runner.horse.number}號 ${runner.horse.name}`;
+        const tw = ctx.measureText(text).width + 12;
+
+        ctx.fillStyle = isBlocking ? 'rgba(220, 38, 38, 0.92)' : 'rgba(15, 23, 42, 0.78)';
+        this._roundRect(ctx, -tw * 0.5, labelY - 12, tw, 17, 4);
+        ctx.fill();
+        if (isBlocking) {
+          ctx.strokeStyle = '#fef08a';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.textAlign = 'center';
+        ctx.fillText(text, 0, labelY);
+      }
+
+      ctx.restore();
+    }
+
+    _drawFpvStartingGate(ctx, W, H, openAnim) {
+      const slide = openAnim * (W * 0.42);
+      ctx.save();
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = 7;
+
+      // 左閘門扇
+      const leftW = W * 0.5 - slide;
+      if (leftW > 0) {
+        ctx.fillStyle = 'rgba(30, 41, 59, 0.45)';
+        ctx.fillRect(0, H * 0.12, leftW, H * 0.88);
+        ctx.strokeRect(4, H * 0.12, leftW - 6, H * 0.86);
+        for (let y = H * 0.24; y < H * 0.9; y += 44) {
+          ctx.beginPath();
+          ctx.moveTo(0, y);
+          ctx.lineTo(leftW, y);
+          ctx.stroke();
+        }
+      }
+
+      // 右閘門扇
+      const rightX = W * 0.5 + slide;
+      if (rightX < W) {
+        ctx.fillStyle = 'rgba(30, 41, 59, 0.45)';
+        ctx.fillRect(rightX, H * 0.12, W - rightX, H * 0.88);
+        ctx.strokeRect(rightX + 2, H * 0.12, W - rightX - 6, H * 0.86);
+        for (let y = H * 0.24; y < H * 0.9; y += 44) {
+          ctx.beginPath();
+          ctx.moveTo(rightX, y);
+          ctx.lineTo(W, y);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+
+    // 繪製第一人稱前景：自己座騎馬頸、雙耳、鬃毛、韁繩與騎師雙手/揮鞭
+    _drawFpvOwnHorseAndHands(ctx, W, H, player, engine, bobX, bobY) {
+      const coat = player.horse.coat;
+      const silk = player.horse.silk;
+      const phase = player.stridePhase;
+      const cx = W * 0.5 + bobX * 1.4;
+      const neckY = H + 12 + bobY * 1.8;
+      const sprintPin = player.whipBoostTimer > 0 || engine.input.urge ? 0.32 : 0;
+
+      ctx.save();
+
+      // 1. 馬頸主體 (從畫面底部正中延伸向前)
+      const neckGrad = ctx.createLinearGradient(cx - 55, neckY - 120, cx + 55, neckY);
+      neckGrad.addColorStop(0, coat.body);
+      neckGrad.addColorStop(0.5, coat.highlight);
+      neckGrad.addColorStop(1, coat.body);
+
+      ctx.fillStyle = neckGrad;
+      ctx.beginPath();
+      ctx.moveTo(cx - 86, H + 35);
+      ctx.quadraticCurveTo(cx - 52, neckY - 82, cx - 26, neckY - 126);
+      ctx.quadraticCurveTo(cx, neckY - 140, cx + 26, neckY - 126);
+      ctx.quadraticCurveTo(cx + 52, neckY - 82, cx + 86, H + 35);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(0,0,0,0.28)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // 2. 迎風飄動馬鬃
+      const maneSway = Math.sin(phase * 2.5) * 6;
+      ctx.strokeStyle = coat.mane;
+      ctx.lineWidth = 9;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(cx, neckY - 128);
+      ctx.quadraticCurveTo(cx + maneSway, neckY - 85, cx - maneSway * 0.6, H + 10);
+      ctx.stroke();
+
+      // 3. 警覺雙耳 (衝刺打鞭時微微向後壓低，超有馬感！)
+      const drawEar = (side) => {
+        ctx.save();
+        ctx.translate(cx + side * 24, neckY - 126);
+        ctx.rotate(side * (0.28 + sprintPin) + Math.sin(phase * 2) * 0.05);
+        ctx.fillStyle = coat.body;
+        ctx.beginPath();
+        ctx.moveTo(-7, 4);
+        ctx.quadraticCurveTo(-3, -24, 0, -32);
+        ctx.quadraticCurveTo(6, -20, 7, 4);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = coat.mane;
+        ctx.beginPath();
+        ctx.moveTo(-3, 0);
+        ctx.lineTo(0, -22);
+        ctx.lineTo(3, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      };
+      drawEar(-1);
+      drawEar(1);
+
+      // 4. 頭絡皮帶與韁繩 (左右各一條拉向騎師雙手)
+      const leftHandX = cx - 108;
+      const rightHandX = cx + 108;
+      const handY = H - 26 + bobY * 0.9 + (engine.input.hold ? 14 : engine.input.urge ? -10 : 0);
+
+      ctx.strokeStyle = '#1e1b18';
+      ctx.lineWidth = 4.5;
+      ctx.beginPath();
+      ctx.moveTo(cx - 28, neckY - 114);
+      ctx.quadraticCurveTo(cx - 68, neckY - 68, leftHandX, handY);
+      ctx.moveTo(cx + 28, neckY - 114);
+      ctx.quadraticCurveTo(cx + 68, neckY - 68, rightHandX, handY);
+      ctx.stroke();
+
+      // 5. 騎師綵衣袖口與手套
+      const drawGloveHand = (hx, side) => {
+        // 袖口 (穿著座騎專屬綵衣配色)
+        ctx.fillStyle = silk.primary;
+        ctx.beginPath();
+        ctx.moveTo(hx - 24 * side, H + 30);
+        ctx.lineTo(hx - 14 * side, handY - 6);
+        ctx.lineTo(hx + 24 * side, handY + 12);
+        ctx.lineTo(hx + 45 * side, H + 35);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = silk.secondary;
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(hx - 10 * side, handY + 6);
+        ctx.lineTo(hx + 22 * side, handY + 20);
+        ctx.stroke();
+        // 白色騎師手套
+        ctx.fillStyle = '#f8fafc';
+        ctx.beginPath();
+        ctx.ellipse(hx, handY, 17, 13, side * 0.25, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#334155';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+      };
+      drawGloveHand(leftHandX, -1);
+      drawGloveHand(rightHandX, 1);
+
+      // 6. 揮鞭第一人稱動畫 (右側甩出馬鞭與金光弧線)
+      if (player.whipAnimTimer > 0) {
+        const prog = 1 - player.whipAnimTimer / 0.35;
+        const swingAngle = -0.9 + prog * 1.9;
+        ctx.save();
+        ctx.translate(rightHandX + 10, handY - 4);
+        ctx.rotate(swingAngle);
+        // 揮鞭金色殘影弧
+        ctx.strokeStyle = 'rgba(251, 191, 36, 0.55)';
+        ctx.lineWidth = 8;
+        ctx.beginPath();
+        ctx.arc(0, 0, 95, -0.5, 0.15);
+        ctx.stroke();
+        // 馬鞭本體
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(20, -108);
+        ctx.stroke();
+        ctx.fillStyle = '#fbbf24';
+        ctx.fillRect(16, -116, 8, 14);
+        ctx.restore();
+      }
+
+      ctx.restore();
+    }
+
+    _drawFpvHudOverlays(ctx, W, H, player, engine) {
+      ctx.save();
+
+      // 1. 衝刺速度線 (打鞭或高速時邊緣呈現動感速度線)
+      if (player.whipBoostTimer > 0 || player.speed > 17.0) {
+        const intensity = player.whipBoostTimer > 0 ? 0.65 : 0.28;
+        ctx.strokeStyle = player.whipBoostTimer > 0
+          ? `rgba(251, 191, 36, ${intensity})`
+          : `rgba(255, 255, 255, ${intensity})`;
+        ctx.lineWidth = 2;
+        for (let i = 0; i < 16; i++) {
+          const ang = (i / 16) * Math.PI * 2 + (engine.elapsedReal * 3);
+          const rIn = Math.min(W, H) * 0.44;
+          const rOut = Math.max(W, H) * 0.72;
+          ctx.beginPath();
+          ctx.moveTo(W * 0.5 + Math.cos(ang) * rIn, H * 0.46 + Math.sin(ang) * rIn * 0.75);
+          ctx.lineTo(W * 0.5 + Math.cos(ang) * rOut, H * 0.46 + Math.sin(ang) * rOut * 0.75);
+          ctx.stroke();
+        }
+      }
+
+      // 2. 遮擋氣流柔和藍光
+      if (player.isDrafting) {
+        const draftGrad = ctx.createRadialGradient(W * 0.5, H * 0.5, W * 0.32, W * 0.5, H * 0.5, W * 0.62);
+        draftGrad.addColorStop(0, 'rgba(56, 189, 248, 0)');
+        draftGrad.addColorStop(1, 'rgba(56, 189, 248, 0.24)');
+        ctx.fillStyle = draftGrad;
+        ctx.fillRect(0, 0, W, H);
+      }
+
+      // 3. 塞車受阻紅光警告與移線提示
+      if (player.isBoxed) {
+        const pulse = 0.2 + 0.16 * Math.sin(engine.elapsedReal * 14);
+        ctx.strokeStyle = `rgba(239, 68, 68, ${pulse + 0.35})`;
+        ctx.lineWidth = 8;
+        ctx.strokeRect(4, 4, W - 8, H - 8);
+        ctx.fillStyle = 'rgba(220, 38, 38, 0.88)';
+        this._roundRect(ctx, W * 0.5 - 112, 54, 224, 28, 14);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 13px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('⚠️ 前方受阻！按 ◀ / ▶ 移線望空', W * 0.5, 73);
+      }
+
+      // 4. 側翼對手逼近指示器 (盲點提醒，令第一人稱有完整周圍空間感)
+      for (const r of engine.runners) {
+        if (r.isPlayer || r.finished) continue;
+        const dz = r.x - player.x;
+        if (dz >= -3.8 && dz <= 1.2) {
+          const isLeft = r.lane < player.lane;
+          const bx = isLeft ? 14 : W - 122;
+          const by = H * 0.58 + (dz * -14);
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.84)';
+          this._roundRect(ctx, bx, by, 108, 24, 6);
+          ctx.fill();
+          ctx.strokeStyle = r.horse.silk.primary;
+          ctx.lineWidth = 2;
+          ctx.stroke();
+          ctx.fillStyle = '#fef3c7';
+          ctx.font = 'bold 11px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText(isLeft ? `◀ ${r.horse.number}號 內側逼近` : `${r.horse.number}號 外側逼近 ▶`, bx + 54, by + 16);
+        }
+      }
+
+      // 5. 左上角：第一人稱視角徽章 + 內/外欄方向羅盤
+      ctx.fillStyle = 'rgba(10, 20, 30, 0.78)';
+      this._roundRect(ctx, 14, 12, 205, 42, 8);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(251, 191, 36, 0.5)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = '#fbbf24';
+      ctx.font = 'bold 11px sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText('👁️ 騎師第一人稱視角 [按 V 切換]', 24, 28);
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '10px sans-serif';
+      const laneDesc = player.lane < 1.3 ? '貼近內欄 (慳位)' : player.lane > 4.6 ? '大外疊 (望空)' : `中檔第 ${Math.round(player.lane) + 1} 疊`;
+      ctx.fillText(`◀ 內欄 ｜ ${laneDesc} ｜ 外疊 ▶`, 24, 44);
+
+      ctx.restore();
+    }
+
+    _drawBackground(ctx, W, H, skyBottom, venue, engine) {
+      const camPx = this.cameraX * PIXELS_PER_METER;
+
+      // 天空漸層
+      const skyGrad = ctx.createLinearGradient(0, 0, 0, skyBottom);
+      if (venue.isNight) {
+        skyGrad.addColorStop(0, '#070b1a');
+        skyGrad.addColorStop(0.55, '#111c36');
+        skyGrad.addColorStop(1, '#1e2c4a');
+      } else if (venue.surface === 'dirt') {
+        skyGrad.addColorStop(0, '#1e5082');
+        skyGrad.addColorStop(0.65, '#6aa0c7');
+        skyGrad.addColorStop(1, '#d8c5a3');
+      } else {
+        skyGrad.addColorStop(0, '#15548c');
+        skyGrad.addColorStop(0.6, '#4895cf');
+        skyGrad.addColorStop(1, '#a9d6f0');
+      }
+      ctx.fillStyle = skyGrad;
+      ctx.fillRect(0, 0, W, skyBottom + 20);
+
+      // 跑馬地夜賽：繁星 + 銅鑼灣摩天大樓天際線
+      if (venue.isNight) {
+        // 星星
+        for (const s of this.stars) {
+          const alpha = 0.4 + 0.5 * Math.sin(engine.elapsedReal * 2 + s.twinkle);
+          ctx.fillStyle = `rgba(255,255,240,${alpha.toFixed(2)})`;
+          ctx.beginPath();
+          ctx.arc(s.x * W, s.y * skyBottom, s.r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        // 高樓剪影 (慢速視差)
+        const parallaxX = (camPx * 0.12) % this.skylineBuildings.totalWidth;
+        for (let repeat = -1; repeat <= 1; repeat++) {
+          const baseOffset = -parallaxX + repeat * this.skylineBuildings.totalWidth;
+          for (const b of this.skylineBuildings.list) {
+            const bx = baseOffset + b.x;
+            if (bx + b.w < -20 || bx > W + 20) continue;
+            const by = skyBottom - b.h;
+            ctx.fillStyle = '#0d1526';
+            ctx.fillRect(bx, by, b.w, b.h + 10);
+            ctx.strokeStyle = 'rgba(99, 136, 196, 0.2)';
+            ctx.strokeRect(bx, by, b.w, b.h);
+            if (b.hasSpire) {
+              ctx.fillStyle = '#ef4444';
+              ctx.fillRect(bx + b.w / 2 - 1, by - 14, 2, 14);
+            }
+            for (const win of b.windows) {
+              ctx.fillStyle = win.warm ? 'rgba(251, 191, 36, 0.72)' : 'rgba(125, 211, 252, 0.58)';
+              ctx.fillRect(bx + win.wx, by + win.wy, 4, 5);
+            }
+          }
+        }
+      } else {
+        // 沙田日賽：遠方獅子山/八仙嶺山巒
+        ctx.fillStyle = venue.surface === 'dirt' ? '#586d63' : '#3d725b';
+        ctx.beginPath();
+        ctx.moveTo(0, skyBottom + 10);
+        const mountainShift = camPx * 0.06;
+        for (let x = 0; x <= W + 40; x += 40) {
+          const worldX = x + mountainShift;
+          const ridge = Math.sin(worldX * 0.004) * 32 + Math.cos(worldX * 0.011) * 16 + 44;
+          ctx.lineTo(x, skyBottom - ridge);
+        }
+        ctx.lineTo(W, skyBottom + 10);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // 經典馬場看台與馬會大螢幕 (中速視差)
+      const standUnit = 420;
+      const standOffset = -((camPx * 0.35) % standUnit);
+      for (let sx = standOffset - standUnit; sx < W + standUnit; sx += standUnit) {
+        // 看台主體
+        ctx.fillStyle = venue.isNight ? '#192638' : '#e2e8f0';
+        ctx.fillRect(sx + 10, skyBottom - 44, 290, 56);
+        // 馬會經典深綠屋頂
+        ctx.fillStyle = '#0c4a38';
+        ctx.fillRect(sx + 2, skyBottom - 54, 306, 12);
+        ctx.fillStyle = '#d4af37';
+        ctx.fillRect(sx + 2, skyBottom - 43, 306, 3);
+        // 看台玻璃層 / 觀眾點陣
+        ctx.fillStyle = venue.isNight ? 'rgba(254, 240, 138, 0.25)' : 'rgba(15, 23, 42, 0.22)';
+        ctx.fillRect(sx + 20, skyBottom - 34, 270, 16);
+        // 巨型鑽石大螢幕 (Diamond Vision)
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(sx + 324, skyBottom - 52, 82, 46);
+        ctx.strokeStyle = '#d4af37';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(sx + 324, skyBottom - 52, 82, 46);
+        ctx.fillStyle = '#10b981';
+        ctx.font = 'bold 10px sans-serif';
+        ctx.fillText('HKJC LIVE', sx + 336, skyBottom - 33);
+        ctx.fillStyle = '#fbbf24';
+        ctx.font = 'bold 11px monospace';
+        ctx.fillText(`R${engine.race.raceNumber} ${engine.race.distance}M`, sx + 332, skyBottom - 18);
+      }
+
+      // 跑馬地夜賽：大型射燈柱與光暈
+      if (venue.isNight) {
+        const lightSpacing = 280;
+        const lOff = -((camPx * 0.5) % lightSpacing);
+        for (let lx = lOff - lightSpacing; lx < W + lightSpacing; lx += lightSpacing) {
+          ctx.fillStyle = '#334155';
+          ctx.fillRect(lx, skyBottom - 105, 5, 118);
+          // 燈陣
+          ctx.fillStyle = '#fef9c3';
+          ctx.fillRect(lx - 10, skyBottom - 110, 25, 9);
+          // 柔和射燈光束
+          const cone = ctx.createRadialGradient(lx + 2, skyBottom - 106, 4, lx + 2, skyBottom + 40, 140);
+          cone.addColorStop(0, 'rgba(254, 249, 195, 0.35)');
+          cone.addColorStop(1, 'rgba(254, 249, 195, 0)');
+          ctx.fillStyle = cone;
+          ctx.beginPath();
+          ctx.moveTo(lx - 12, skyBottom - 102);
+          ctx.lineTo(lx - 90, skyBottom + 130);
+          ctx.lineTo(lx + 94, skyBottom + 130);
+          ctx.lineTo(lx + 16, skyBottom - 102);
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
+
+      // 內圈綠化帶 (看台與賽道之間)
+      ctx.fillStyle = venue.isNight ? '#0a3322' : '#1b5e38';
+      ctx.fillRect(0, skyBottom, W, 20);
+    }
+
+    _drawTrackSurface(ctx, W, trackTop, trackBottom, venue, race) {
+      const trackH = trackBottom - trackTop;
+      const isDirt = venue.surface === 'dirt';
+
+      // 底色
+      if (isDirt) {
+        const g = ctx.createLinearGradient(0, trackTop, 0, trackBottom);
+        g.addColorStop(0, '#b58450');
+        g.addColorStop(0.5, '#c4935d');
+        g.addColorStop(1, '#a67542');
+        ctx.fillStyle = g;
+      } else if (venue.isNight) {
+        const g = ctx.createLinearGradient(0, trackTop, 0, trackBottom);
+        g.addColorStop(0, '#145a32');
+        g.addColorStop(0.5, '#1b7240');
+        g.addColorStop(1, '#124e2b');
+        ctx.fillStyle = g;
+      } else {
+        const g = ctx.createLinearGradient(0, trackTop, 0, trackBottom);
+        g.addColorStop(0, '#1f7a43');
+        g.addColorStop(0.5, '#279151');
+        g.addColorStop(1, '#1b6b3a');
+        ctx.fillStyle = g;
+      }
+      ctx.fillRect(0, trackTop, W, trackH);
+
+      // 垂直剪草紋 / 泥地紋理 (快速滾動，強化速度感)
+      const stripeW = 48;
+      const offset = -((this.cameraX * PIXELS_PER_METER) % (stripeW * 2));
+      ctx.fillStyle = isDirt ? 'rgba(255,235,200,0.06)' : 'rgba(255,255,255,0.055)';
+      for (let sx = offset - stripeW * 2; sx < W + stripeW * 2; sx += stripeW * 2) {
+        ctx.fillRect(sx, trackTop, stripeW, trackH);
+      }
+
+      // 微妙跑道分線 (幫助騎師判斷 7 條走線位置)
+      ctx.strokeStyle = isDirt ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.10)';
+      ctx.setLineDash([10, 14]);
+      ctx.lineWidth = 1;
+      for (let i = 1; i < HKRaceEngine.NUM_LANES; i++) {
+        const ly = trackTop + (i / HKRaceEngine.NUM_LANES) * trackH;
+        ctx.beginPath();
+        ctx.moveTo(0, ly);
+        ctx.lineTo(W, ly);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    }
+
+    _drawTrackMarkers(ctx, W, trackTop, trackBottom, race, engine) {
+      const dist = race.distance;
+
+      // 1. 距離標誌牌 (每 200 米一支紅白距離柱)
+      for (let m = 200; m < dist; m += 200) {
+        const rem = dist - m;
+        const sx = (m - this.cameraX) * PIXELS_PER_METER;
+        if (sx < -40 || sx > W + 40) continue;
+
+        // 場地微線
+        ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(sx, trackTop);
+        ctx.lineTo(sx, trackBottom);
+        ctx.stroke();
+
+        // 柱子與牌匾
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillRect(sx - 2, trackTop - 30, 4, 28);
+        ctx.fillStyle = rem <= 400 ? '#dc2626' : '#0f5132';
+        ctx.fillRect(sx - 20, trackTop - 38, 40, 17);
+        ctx.strokeStyle = '#fbbf24';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(sx - 20, trackTop - 38, 40, 17);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 10px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(`${rem}m`, sx, trackTop - 26);
+      }
+
+      // 2. 起步閘廂 (x = 0)
+      const gateX = (0 - this.cameraX) * PIXELS_PER_METER;
+      if (gateX > -80 && gateX < W + 80) {
+        ctx.fillStyle = 'rgba(226, 232, 240, 0.85)';
+        ctx.fillRect(gateX - 18, trackTop - 10, 8, trackBottom - trackTop + 16);
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(gateX - 24, trackTop - 20, 44, 14);
+        ctx.fillStyle = '#fbbf24';
+        ctx.font = 'bold 10px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('START', gateX - 2, trackTop - 10);
+
+        // 倒數時顯示緊閉的金屬閘門
+        if (engine.phase === 'countdown') {
+          ctx.strokeStyle = '#e2e8f0';
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.moveTo(gateX + 14, trackTop);
+          ctx.lineTo(gateX + 14, trackBottom);
+          ctx.stroke();
+        }
+      }
+
+      // 3. 終點線 (Winning Post, x = dist)
+      const finishX = (dist - this.cameraX) * PIXELS_PER_METER;
+      if (finishX > -60 && finishX < W + 60) {
+        // 紅白格仔終點線
+        const sq = 10;
+        const trackH = trackBottom - trackTop;
+        for (let y = trackTop; y < trackBottom; y += sq) {
+          const odd = Math.floor((y - trackTop) / sq) % 2 === 0;
+          ctx.fillStyle = odd ? '#ffffff' : '#dc2626';
+          ctx.fillRect(finishX - 6, y, 6, Math.min(sq, trackBottom - y));
+          ctx.fillStyle = odd ? '#dc2626' : '#ffffff';
+          ctx.fillRect(finishX, y, 6, Math.min(sq, trackBottom - y));
+        }
+
+        // 凱旋終點柱
+        ctx.fillStyle = '#dc2626';
+        ctx.fillRect(finishX - 3, trackTop - 52, 6, 52);
+        ctx.beginPath();
+        ctx.arc(finishX, trackTop - 56, 10, 0, Math.PI * 2);
+        ctx.fillStyle = '#fbbf24';
+        ctx.fill();
+        ctx.strokeStyle = '#dc2626';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 11px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('終點', finishX, trackTop - 70);
+      }
+
+      ctx.textAlign = 'left';
+    }
+
+    _drawRail(ctx, W, y, isTop, isNight) {
+      const postSpacing = 62;
+      const offset = -((this.cameraX * PIXELS_PER_METER) % postSpacing);
+
+      ctx.fillStyle = isNight ? '#cbd5e1' : '#f8fafc';
+      for (let x = offset - postSpacing; x < W + postSpacing; x += postSpacing) {
+        ctx.fillRect(x, y, 4, isTop ? 10 : 12);
+      }
+      ctx.fillStyle = isNight ? '#e2e8f0' : '#ffffff';
+      ctx.fillRect(0, y, W, 4);
+      ctx.fillStyle = 'rgba(0,0,0,0.22)';
+      ctx.fillRect(0, y + 4, W, 2);
+    }
+
+    _drawParticles(ctx, trackTop, trackH, particles) {
+      for (const p of particles) {
+        const sx = (p.x - this.cameraX) * PIXELS_PER_METER;
+        const sy = trackTop + ((p.lane + 0.5) / HKRaceEngine.NUM_LANES) * trackH + 10;
+        const alpha = Math.max(0, p.life / p.maxLife);
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(sx, sy, p.size, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    // 繪製精細動態奔馳馬匹與騎師
+    _drawHorseAndJockey(ctx, runner, trackTop, trackH, isNight, engine) {
+      const sx = (runner.x - this.cameraX) * PIXELS_PER_METER;
+      if (sx < -90 || sx > this.width + 90) return;
+
+      const laneRatio = (runner.lane + 0.52) / HKRaceEngine.NUM_LANES;
+      const sy = trackTop + laneRatio * trackH;
+      // 透視縮放：越靠外疊(近鏡頭)馬匹略大
+      const scale = 0.84 + laneRatio * 0.24;
+
+      const phase = runner.stridePhase;
+      const bob = Math.sin(phase * 2) * (runner.speed > 1 ? 2.6 : 0.4);
+      const coat = runner.horse.coat;
+      const silk = runner.horse.silk;
+
+      ctx.save();
+      ctx.translate(sx, sy + bob);
+      ctx.scale(scale, scale);
+
+      // 1. 地面陰影
+      ctx.fillStyle = isNight ? 'rgba(0,0,0,0.45)' : 'rgba(0,0,0,0.28)';
+      ctx.beginPath();
+      ctx.ellipse(-2, 16 - bob * 0.6, 26, 6, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // 2. 玩家座騎 / 投注馬匹底部光環
+      if (runner.isPlayer) {
+        ctx.strokeStyle = runner.isBoxed ? '#ef4444' : (runner.whipBoostTimer > 0 ? '#fbbf24' : '#38bdf8');
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.ellipse(-2, 16 - bob * 0.6, 30, 8, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (runner.isBacked) {
+        ctx.strokeStyle = 'rgba(251, 191, 36, 0.85)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.ellipse(-2, 16 - bob * 0.6, 28, 7, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // 3. 遮擋防風線 / 衝刺殘影線
+      if (runner.isPlayer && runner.isDrafting) {
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.75)';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(28, -14);
+        ctx.quadraticCurveTo(36, -4, 28, 6);
+        ctx.stroke();
+      }
+      if (runner.whipBoostTimer > 0) {
+        ctx.strokeStyle = 'rgba(251, 191, 36, 0.7)';
+        ctx.lineWidth = 2;
+        for (let i = 0; i < 3; i++) {
+          ctx.beginPath();
+          ctx.moveTo(-36 - i * 8, -10 + i * 7);
+          ctx.lineTo(-54 - i * 10, -10 + i * 7);
+          ctx.stroke();
+        }
+      }
+
+      // 4. 奔跑四肢 (後左、前左先畫在身後)
+      const strideAmp = runner.speed > 1 ? 1 : 0.05;
+      const drawLeg = (ox, oy, ang1, ang2, color) => {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 3.6;
+        ctx.lineCap = 'round';
+        const kneeX = ox + Math.sin(ang1) * 11;
+        const kneeY = oy + Math.cos(ang1) * 11;
+        const hoofX = kneeX + Math.sin(ang2) * 10;
+        const hoofY = kneeY + Math.cos(ang2) * 10;
+        ctx.beginPath();
+        ctx.moveTo(ox, oy);
+        ctx.lineTo(kneeX, kneeY);
+        ctx.lineTo(hoofX, hoofY);
+        ctx.stroke();
+        // 馬蹄
+        ctx.fillStyle = '#111827';
+        ctx.beginPath();
+        ctx.arc(hoofX, hoofY, 2, 0, Math.PI * 2);
+        ctx.fill();
+      };
+
+      const fl1 = Math.sin(phase) * 0.75 * strideAmp;
+      const fl2 = Math.sin(phase - 0.8) * 0.9 * strideAmp;
+      const rl1 = Math.sin(phase + Math.PI * 0.85) * 0.75 * strideAmp;
+      const rl2 = Math.sin(phase + Math.PI * 0.85 - 0.7) * 0.8 * strideAmp;
+
+      // 遠側雙腿 (較深色)
+      drawLeg(-14, 2, rl1 * 0.85 - 0.2, rl2 * 0.85 - 0.3, coat.mane);
+      drawLeg(14, 2, fl1 * 0.85 + 0.25, fl2 * 0.85 + 0.1, coat.mane);
+
+      // 5. 飄揚馬尾
+      ctx.strokeStyle = coat.mane;
+      ctx.lineWidth = 4;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-21, -5);
+      ctx.quadraticCurveTo(-32, -8 + Math.sin(phase * 2) * 4, -38, 1 + Math.cos(phase * 2) * 3);
+      ctx.stroke();
+
+      // 6. 馬身軀幹
+      ctx.fillStyle = coat.body;
+      ctx.beginPath();
+      ctx.ellipse(0, -3, 22, 10.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // 肌肉高光
+      ctx.fillStyle = coat.highlight;
+      ctx.beginPath();
+      ctx.ellipse(-2, -6, 15, 4.5, -0.05, 0, Math.PI * 2);
+      ctx.fill();
+
+      // 7. 頸部與馬頭 (隨步頻擺動)
+      const headBob = Math.sin(phase * 2 - 0.5) * 2.2 * strideAmp;
+      ctx.fillStyle = coat.body;
+      ctx.beginPath();
+      ctx.moveTo(13, -7);
+      ctx.lineTo(25, -20 + headBob);
+      ctx.lineTo(31, -16 + headBob);
+      ctx.lineTo(20, 2);
+      ctx.closePath();
+      ctx.fill();
+      // 鬃毛
+      ctx.strokeStyle = coat.mane;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(13, -9);
+      ctx.lineTo(24, -21 + headBob);
+      ctx.stroke();
+      // 馬頭與馬嘴
+      ctx.fillStyle = coat.body;
+      ctx.beginPath();
+      ctx.moveTo(23, -21 + headBob);
+      ctx.lineTo(36, -15 + headBob);
+      ctx.lineTo(34, -10 + headBob);
+      ctx.lineTo(24, -13 + headBob);
+      ctx.closePath();
+      ctx.fill();
+      // 耳朵
+      ctx.beginPath();
+      ctx.moveTo(24, -21 + headBob);
+      ctx.lineTo(26, -26 + headBob);
+      ctx.lineTo(28, -20 + headBob);
+      ctx.fill();
+      // 韁繩
+      ctx.strokeStyle = '#1e293b';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(33, -12 + headBob);
+      ctx.lineTo(13, -17);
+      ctx.stroke();
+
+      // 8. 近側雙腿
+      drawLeg(-12, 3, -rl1 - 0.1, -rl2 - 0.25, coat.body);
+      drawLeg(15, 3, -fl1 + 0.15, -fl2 + 0.05, coat.body);
+
+      // 9. 鞍布與馬匹號碼 (香港賽馬特色白底黑字鞍布)
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(-10, -11, 16, 11);
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(-10, -11, 16, 11);
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 9px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(String(runner.horse.number), -2, -2.5);
+
+      // 10. 騎師 (穿著該馬專屬綵衣 + 頭盔)
+      // 馬褲
+      ctx.fillStyle = '#f8fafc';
+      ctx.beginPath();
+      ctx.moveTo(-4, -11);
+      ctx.lineTo(4, -11);
+      ctx.lineTo(1, -5);
+      ctx.lineTo(-6, -7);
+      ctx.closePath();
+      ctx.fill();
+      // 馬靴
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(-1, -6, 5, 6);
+      // 騎師身體 (前傾蹲姿)
+      ctx.fillStyle = silk.primary;
+      ctx.beginPath();
+      ctx.ellipse(2, -17, 9, 5.5, -0.35, 0, Math.PI * 2);
+      ctx.fill();
+      // 綵衣副色斜帶/條紋
+      ctx.strokeStyle = silk.secondary;
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.moveTo(-3, -15);
+      ctx.lineTo(7, -19);
+      ctx.stroke();
+      // 騎師手臂
+      ctx.strokeStyle = silk.primary;
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.moveTo(6, -18);
+      ctx.lineTo(14, -16);
+      ctx.stroke();
+      // 頭盔與帽色
+      ctx.fillStyle = '#fde68a'; // 臉部
+      ctx.beginPath();
+      ctx.arc(12, -22, 3.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = silk.cap;
+      ctx.beginPath();
+      ctx.arc(11.5, -23.5, 4.4, Math.PI, 0);
+      ctx.fill();
+      ctx.fillStyle = '#0f172a'; // 帽舌
+      ctx.fillRect(14, -24, 4, 1.5);
+
+      // 揮鞭動畫
+      if (runner.whipAnimTimer > 0) {
+        const swing = Math.sin(runner.whipAnimTimer * 26) * 0.9;
+        ctx.strokeStyle = '#111827';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(-2, -16);
+        ctx.lineTo(-16 + Math.cos(swing) * 4, -26 + Math.sin(swing) * 8);
+        ctx.stroke();
+      }
+
+      // 11. 頭頂標籤 (玩家 / 投注馬匹 / 編號牌)
+      const tagY = -36;
+      if (runner.isPlayer) {
+        ctx.fillStyle = runner.isBoxed ? '#dc2626' : '#f59e0b';
+        this._roundRect(ctx, -24, tagY - 12, 48, 16, 4);
+        ctx.fill();
+        ctx.fillStyle = '#0f172a';
+        ctx.font = 'bold 10px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(`★ ${runner.horse.number} 你`, 0, tagY - 0.5);
+      } else if (runner.isBacked) {
+        ctx.fillStyle = 'rgba(245, 158, 11, 0.92)';
+        this._roundRect(ctx, -24, tagY - 11, 48, 15, 4);
+        ctx.fill();
+        ctx.fillStyle = '#111827';
+        ctx.font = 'bold 9.5px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(`🎫 ${runner.horse.number}號`, 0, tagY - 0.5);
+      } else {
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+        this._roundRect(ctx, -11, tagY - 9, 22, 13, 3);
+        ctx.fill();
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = 'bold 9px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(String(runner.horse.number), 0, tagY + 0.5);
+      }
+
+      ctx.restore();
+    }
+
+    // 迷你全程進度地圖 (右上角)
+    _drawMiniMap(ctx, W, engine) {
+      const mapW = Math.min(260, W * 0.34);
+      const mapH = 38;
+      const mx = W - mapW - 14;
+      const my = 12;
+      const dist = engine.race.distance;
+
+      ctx.save();
+      ctx.fillStyle = 'rgba(10, 20, 30, 0.78)';
+      this._roundRect(ctx, mx, my, mapW, mapH, 8);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(212, 175, 55, 0.5)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      const barX = mx + 12;
+      const barW = mapW - 24;
+      const barY = my + 22;
+
+      // 跑道底線
+      ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+      ctx.lineWidth = 4;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(barX, barY);
+      ctx.lineTo(barX + barW, barY);
+      ctx.stroke();
+
+      // 最後直路高光區
+      const straightStartFrac = Math.max(0, 1 - engine.race.venue.straightLength / dist);
+      ctx.strokeStyle = 'rgba(251, 191, 36, 0.5)';
+      ctx.beginPath();
+      ctx.moveTo(barX + barW * straightStartFrac, barY);
+      ctx.lineTo(barX + barW, barY);
+      ctx.stroke();
+
+      // 各馬匹圓點
+      for (const r of engine.runners) {
+        const frac = Math.max(0, Math.min(1, r.x / dist));
+        const px = barX + frac * barW;
+        ctx.beginPath();
+        ctx.arc(px, barY, r.isPlayer ? 5 : r.isBacked ? 4.2 : 3, 0, Math.PI * 2);
+        ctx.fillStyle = r.isPlayer ? '#38bdf8' : r.isBacked ? '#fbbf24' : r.horse.silk.primary;
+        ctx.fill();
+        if (r.isPlayer || r.isBacked) {
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+        }
+      }
+
+      // 剩餘距離文字
+      const leader = engine.getLeader();
+      const rem = Math.max(0, Math.round(dist - leader.x));
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = 'bold 10px sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText(`${engine.race.venue.shortName} ${dist}m`, mx + 10, my + 12);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = rem <= 400 ? '#fbbf24' : '#94a3b8';
+      ctx.fillText(rem > 0 ? `尚餘 ${rem}m` : '已過終點', mx + mapW - 10, my + 12);
+      ctx.restore();
+    }
+
+    _drawPhotoFinishEffect(ctx, W, H) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(239, 68, 68, 0.75)';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(4, 4, W - 8, H - 8);
+
+      ctx.fillStyle = 'rgba(220, 38, 38, 0.88)';
+      this._roundRect(ctx, W / 2 - 115, 14, 230, 32, 16);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 14px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('📸 終點影相 PHOTO FINISH!', W / 2, 35);
+      ctx.restore();
+    }
+
+    _drawCountdownOverlay(ctx, W, H, engine) {
+      const sec = Math.ceil(engine.countdownTimer);
+      ctx.save();
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      ctx.fillRect(0, 0, W, H);
+
+      ctx.fillStyle = '#fbbf24';
+      ctx.font = 'bold 72px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.shadowColor = 'rgba(0,0,0,0.8)';
+      ctx.shadowBlur = 16;
+      ctx.fillText(sec > 0 ? String(sec) : '開閘！', W / 2, H / 2 - 4);
+
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = 'bold 16px sans-serif';
+      const tip = engine.mode === 'jockey'
+        ? '準備就緒！開閘瞬間按下 [空白鍵] 或 [出閘] 搶佔先機！'
+        : '所有參賽馬匹已入閘，賽事即將開始！';
+      ctx.fillText(tip, W / 2, H / 2 + 34);
+      ctx.restore();
+    }
+
+    _roundRect(ctx, x, y, w, h, r) {
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.lineTo(x + w - r, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+      ctx.lineTo(x + w, y + h - r);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+      ctx.lineTo(x + r, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+      ctx.lineTo(x, y + r);
+      ctx.quadraticCurveTo(x, y, x + r, y);
+      ctx.closePath();
+    }
+  }
+
+  // ============================================================
+  // 官方終點影相照片渲染器 (Official HKJC Photo Finish Strip)
+  // 精準依完賽馬位差繪製鼻尖位置、紅色官方終點鏡線、測距刻度與絲質綵衣
+  // ============================================================
+  function renderPhotoFinish(canvas, race, results, options = {}) {
+    if (!canvas || !race || !results || results.length === 0) return;
+    const zoom = options.zoom || 1; // 1 = 全景, 2 = 鼻位大特寫
+    const highContrast = Boolean(options.highContrast);
+
+    const parent = canvas.parentElement;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const W = Math.max(320, (parent ? parent.clientWidth : 760));
+    const H = 250;
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+    canvas.style.height = `${H}px`;
+
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const venue = race.venue;
+    const isDirt = venue.surface === 'dirt';
+
+    // 1. 跑道底色 (高速狹縫攝影機略帶垂直動態拉絲質感)
+    const bgGrad = ctx.createLinearGradient(0, 0, 0, H);
+    if (highContrast) {
+      bgGrad.addColorStop(0, '#1e293b');
+      bgGrad.addColorStop(0.24, '#27362e');
+      bgGrad.addColorStop(1, '#18241d');
+    } else if (isDirt) {
+      bgGrad.addColorStop(0, '#1a2f26');
+      bgGrad.addColorStop(0.24, '#a87946');
+      bgGrad.addColorStop(1, '#8c6034');
+    } else if (venue.isNight) {
+      bgGrad.addColorStop(0, '#0b1829');
+      bgGrad.addColorStop(0.24, '#134d2c');
+      bgGrad.addColorStop(1, '#0d3b21');
+    } else {
+      bgGrad.addColorStop(0, '#123e2e');
+      bgGrad.addColorStop(0.24, '#1f6f3e');
+      bgGrad.addColorStop(1, '#17542f');
+    }
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, W, H);
+
+    // 頂部馬會終點鏡板條帶 (經典紅白條紋內欄鏡)
+    ctx.fillStyle = '#07141e';
+    ctx.fillRect(0, 0, W, 38);
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillRect(0, 38, W, 6);
+    ctx.fillStyle = '#dc2626';
+    for (let x = 0; x < W; x += 36) {
+      ctx.fillRect(x, 38, 18, 6);
+    }
+
+    // 狹縫高速攝影背景細密掃描線 (增加真實終點影相菲林感)
+    ctx.fillStyle = 'rgba(255,255,255,0.035)';
+    for (let x = 0; x < W; x += 6) {
+      ctx.fillRect(x, 44, 1, H - 44);
+    }
+
+    // 跑道水平輔助參考線
+    const trackTop = 52;
+    const trackBottom = H - 28;
+    const trackH = trackBottom - trackTop;
+
+    // 2. 決定顯示哪些前段衝線馬匹 (最多 5 匹) 及每馬位像素比例
+    const maxShow = Math.min(5, results.length);
+    const shown = results.slice(0, maxShow);
+    const secondGap = shown[1] ? shown[1].lengthsBehind : 1.0;
+
+    // 依差距自動調整基礎比例，放大模式額外 x1.9 檢視鼻位！
+    const basePxPerLength = secondGap < 0.35 ? 165 : secondGap < 1.0 ? 115 : 78;
+    const pxPerLength = basePxPerLength * (zoom === 2 ? 1.85 : 1.0);
+    const finishLineX = Math.round(W * 0.78);
+    const horseScale = zoom === 2 ? 1.25 : 1.04;
+
+    // 依畫面由上而下錯開各駒跑道位置，讓每匹馬的馬頭與鼻尖清楚無遮擋
+    const laneSlots = [0.24, 0.56, 0.38, 0.74, 0.88];
+
+    // 3. 繪製官方底部距離尺規刻度
+    ctx.fillStyle = 'rgba(7, 17, 26, 0.85)';
+    ctx.fillRect(0, H - 26, W, 26);
+    ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+    ctx.lineWidth = 1;
+    for (let len = 0; len <= 8; len += 0.25) {
+      const tx = finishLineX - len * pxPerLength;
+      if (tx < 12) break;
+      const isMajor = Math.abs(len - Math.round(len)) < 0.01;
+      ctx.beginPath();
+      ctx.moveTo(tx, H - 26);
+      ctx.lineTo(tx, H - (isMajor ? 14 : 20));
+      ctx.stroke();
+      if (isMajor) {
+        ctx.fillStyle = len === 0 ? '#ef4444' : '#94a3b8';
+        ctx.font = 'bold 10px monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(len === 0 ? 'FINISH' : `-${len}L`, tx, H - 5);
+      }
+    }
+
+    // 4. 繪製每一匹衝線馬匹 (馬鼻精準對齊 finishLineX - lengthsBehind * pxPerLength!)
+    const drawOrder = shown
+      .map((entry, i) => ({ entry, slot: laneSlots[i % laneSlots.length], rankIdx: i }))
+      .sort((a, b) => a.slot - b.slot);
+
+    for (const item of drawOrder) {
+      const { entry, slot } = item;
+      const noseX = finishLineX - entry.lengthsBehind * pxPerLength;
+      if (noseX < -60) continue; // 太遠超出鏡頭外
+      const cy = trackTop + slot * trackH;
+      const h = entry.horse;
+      const coat = h.coat;
+      const silk = h.silk;
+
+      // 讓馬鼻尖端 (+36 * horseScale) 精確落在 noseX 上！
+      const bodyCenterX = noseX - 36 * horseScale;
+
+      ctx.save();
+      ctx.translate(bodyCenterX, cy);
+      ctx.scale(horseScale, horseScale);
+
+      // 地面陰影
+      ctx.fillStyle = 'rgba(0,0,0,0.34)';
+      ctx.beginPath();
+      ctx.ellipse(-2, 16, 26, 5.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // 衝線伸展四肢 (定格於全力奔騰姿態)
+      const stride = entry.rank * 0.7;
+      const drawLeg = (ox, oy, a1, a2, col) => {
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 3.6;
+        ctx.lineCap = 'round';
+        const kx = ox + Math.sin(a1) * 11;
+        const ky = oy + Math.cos(a1) * 11;
+        const hx = kx + Math.sin(a2) * 10;
+        const hy = ky + Math.cos(a2) * 10;
+        ctx.beginPath();
+        ctx.moveTo(ox, oy);
+        ctx.lineTo(kx, ky);
+        ctx.lineTo(hx, hy);
+        ctx.stroke();
+      };
+      drawLeg(-14, 2, -0.55 + Math.sin(stride) * 0.2, -0.75, coat.mane);
+      drawLeg(14, 2, 0.72 + Math.cos(stride) * 0.15, 0.48, coat.mane);
+
+      // 飄揚馬尾
+      ctx.strokeStyle = coat.mane;
+      ctx.lineWidth = 4;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-21, -5);
+      ctx.quadraticCurveTo(-34, -8, -40, 0);
+      ctx.stroke();
+
+      // 馬身
+      ctx.fillStyle = coat.body;
+      ctx.beginPath();
+      ctx.ellipse(0, -3, 22, 10.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = coat.highlight;
+      ctx.beginPath();
+      ctx.ellipse(-2, -6, 15, 4.5, -0.05, 0, Math.PI * 2);
+      ctx.fill();
+
+      // 衝線前伸馬頸與馬頭 (鼻尖精準在 x = +36)
+      ctx.fillStyle = coat.body;
+      ctx.beginPath();
+      ctx.moveTo(13, -7);
+      ctx.lineTo(25, -19);
+      ctx.lineTo(31, -15);
+      ctx.lineTo(20, 2);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = coat.mane;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(13, -9);
+      ctx.lineTo(24, -20);
+      ctx.stroke();
+
+      ctx.fillStyle = coat.body;
+      ctx.beginPath();
+      ctx.moveTo(23, -20);
+      ctx.lineTo(36, -14); // 鼻尖精準座標 (36, -14)
+      ctx.lineTo(34, -9);
+      ctx.lineTo(24, -12);
+      ctx.closePath();
+      ctx.fill();
+
+      // 頭絡白色標記讓鼻尖在影相中一目了然
+      ctx.strokeStyle = '#f8fafc';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(31, -16);
+      ctx.lineTo(30, -10);
+      ctx.stroke();
+
+      // 近側腿
+      drawLeg(-12, 3, -0.42, -0.68, coat.body);
+      drawLeg(15, 3, 0.82, 0.55, coat.body);
+
+      // 鞍布號碼
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(-10, -11, 16, 11);
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(-10, -11, 16, 11);
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 9px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(String(h.number), -2, -2.5);
+
+      // 騎師俯身推騎衝線姿態
+      ctx.fillStyle = '#f8fafc';
+      ctx.beginPath();
+      ctx.moveTo(-4, -11);
+      ctx.lineTo(4, -11);
+      ctx.lineTo(1, -5);
+      ctx.lineTo(-6, -7);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = silk.primary;
+      ctx.beginPath();
+      ctx.ellipse(3, -17, 9.5, 5.2, -0.25, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = silk.secondary;
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.moveTo(-2, -15);
+      ctx.lineTo(8, -19);
+      ctx.stroke();
+      ctx.fillStyle = '#fde68a';
+      ctx.beginPath();
+      ctx.arc(13, -21, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = silk.cap;
+      ctx.beginPath();
+      ctx.arc(12.5, -22.5, 4.3, Math.PI, 0);
+      ctx.fill();
+      ctx.restore();
+
+      // 5. 為前 3 名畫出鼻尖判定細線與官方標註
+      if (entry.rank <= 3) {
+        ctx.save();
+        if (entry.rank > 1) {
+          ctx.strokeStyle = 'rgba(251, 191, 36, 0.72)';
+          ctx.setLineDash([4, 3]);
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.moveTo(noseX, 44);
+          ctx.lineTo(noseX, H - 26);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+
+        // 名次與馬名標籤 (放在終點線右側或馬匹上方空白處)
+        const tagText = entry.rank === 1
+          ? `1st #${h.number} ${h.name} (冠軍)`
+          : `${entry.rank === 2 ? '2nd' : '3rd'} #${h.number} ${h.name} (${entry.marginStr})`;
+        ctx.font = 'bold 11px sans-serif';
+        const tw = ctx.measureText(tagText).width + 12;
+        const tagX = entry.rank === 1
+          ? Math.min(W - tw - 6, finishLineX + 8)
+          : Math.max(8, Math.min(finishLineX - tw - 8, noseX - tw - 6));
+        const tagY = Math.max(48, cy - 26);
+
+        ctx.fillStyle = entry.rank === 1 ? 'rgba(220, 38, 38, 0.92)' : 'rgba(15, 23, 42, 0.88)';
+        ctx.fillRect(tagX, tagY, tw, 19);
+        ctx.strokeStyle = entry.rank === 1 ? '#fde68a' : '#fbbf24';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(tagX, tagY, tw, 19);
+        ctx.fillStyle = '#ffffff';
+        ctx.textAlign = 'left';
+        ctx.fillText(tagText, tagX + 6, tagY + 13.5);
+        ctx.restore();
+      }
+    }
+
+    // 6. 最上層：官方鮮紅色垂直終點鏡線 (貫穿冠軍馬鼻尖！)
+    ctx.save();
+    ctx.strokeStyle = '#ff1e2d';
+    ctx.lineWidth = 2.2;
+    ctx.shadowColor = 'rgba(255, 30, 45, 0.85)';
+    ctx.shadowBlur = 6;
+    ctx.beginPath();
+    ctx.moveTo(finishLineX, 38);
+    ctx.lineTo(finishLineX, H - 26);
+    ctx.stroke();
+    ctx.restore();
+
+    // 7. 頂部官方攝影印記資訊列
+    ctx.fillStyle = '#fbbf24';
+    ctx.font = 'bold 11.5px monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText(
+      `HKJC OFFICIAL PHOTO FINISH  |  ${race.venue.shortName} R${race.raceNumber} ${race.distance}M  |  WIN TIME ${results[0].timeStr}`,
+      12,
+      23
+    );
+    ctx.fillStyle = '#f87171';
+    ctx.font = 'bold 11px monospace';
+    ctx.textAlign = 'right';
+    const marginInfo = results[1] ? `勝負距離：${results[1].marginStr}` : '';
+    ctx.fillText(`${zoom === 2 ? '[2x 鼻位放大] ' : ''}${marginInfo}`, W - 12, 23);
+    ctx.textAlign = 'left';
+  }
+
+  return { RaceRenderer, renderPhotoFinish };
+})();
