@@ -30,6 +30,8 @@ const HKRaceEngine = (() => {
       this.localPlayerId = options.localPlayerId || 'local';
       this.playerHorseNum = options.playerHorseNum || null;
       this.betHorseNums = new Set(options.betHorseNums || []);
+      // 聯機公眾下注模式全員投注名單 [{ name, horseNums }]，供廣東話旁述公平點名所有玩家心水馬！
+      this.roomBettors = Array.isArray(options.roomBettors) ? options.roomBettors : [];
       this.onCommentary = options.onCommentary || (() => {});
       this.onFinish = options.onFinish || (() => {});
       this.onGateEvent = options.onGateEvent || (() => {});
@@ -224,10 +226,12 @@ const HKRaceEngine = (() => {
           aiLaneTimer: this._rand(0.6, 1.6),
           aiWhipTimer: this._rand(1.0, 2.5),
           aiTargetEffort: horse.style.earlyTarget,
-          // 決定這匹馬在直路何時發力 (尚餘距離，後上馬更早開始外疊推進加速！)
-          aiKickDist: horse.style.id === 'closer' ? this._rand(420, 520)
-                    : horse.style.id === 'midfield' ? this._rand(380, 470)
-                    : this._rand(280, 360)
+            // 決定這匹馬在最後衝刺區何時發力 (按途程比例縮放，確保 1000m 至 2400m 全途程均衡)
+          aiKickDist: Math.round(Math.max(260, Math.min(650, dist * 0.275)) * (
+            horse.style.id === 'closer' ? this._rand(0.96, 1.12)
+            : horse.style.id === 'midfield' ? this._rand(0.92, 1.08)
+            : this._rand(0.88, 1.04)
+          ))
         };
       });
     }
@@ -316,7 +320,10 @@ const HKRaceEngine = (() => {
           runner.whipPower = 1.10;
           if (isLocal) {
             HKSound.playWhip(true);
-            this._emitCommentary(HKData.COMMENTARY.playerPerfectGate(runner.horse), { priority: 2, excitement: 0.5 });
+            // 多人聯機時不將個人出閘評述廣播成「你」，只於單人模式播報
+            if (this.humanPlayers.length <= 1) {
+              this._emitCommentary(HKData.COMMENTARY.playerPerfectGate(runner.horse), { priority: 2, excitement: 0.5 });
+            }
           }
           return emitFeedback('gate', { type: 'perfect', text: '⚡ 神速出閘！完美反應！' });
         } else {
@@ -448,7 +455,9 @@ const HKRaceEngine = (() => {
                 if (ctrl.id === this.localPlayerId) {
                   const p = this.getPlayerRunner();
                   this.onGateEvent({ type: 'slow', text: '😬 略為漏閘！快推騎追趕' });
-                  if (p) this._emitCommentary(HKData.COMMENTARY.playerSlowGate(p.horse), { priority: 2, excitement: 0.4 });
+                  if (p && this.humanPlayers.length <= 1) {
+                    this._emitCommentary(HKData.COMMENTARY.playerSlowGate(p.horse), { priority: 2, excitement: 0.4 });
+                  }
                 } else {
                   this.onRemoteFeedback(ctrl.id, 'gate', { type: 'slow', text: '😬 略為漏閘！快推騎追趕' });
                 }
@@ -510,7 +519,9 @@ const HKRaceEngine = (() => {
 
           if (r.isPlayer && r.isBoxed && this.milestones.boxedWarnTimer <= 0 && remaining < 600) {
             this.milestones.boxedWarnTimer = 5.5;
-            this._emitCommentary(HKData.COMMENTARY.playerBoxed(), { priority: 2, excitement: 0.65 });
+            if (this.humanPlayers.length <= 1) {
+              this._emitCommentary(HKData.COMMENTARY.playerBoxed(), { priority: 2, excitement: 0.65 });
+            }
           }
         } else {
           effort = this._updateAI(r, remaining, progress, inBend, clampedDt, traffic);
@@ -526,51 +537,52 @@ const HKRaceEngine = (() => {
           r.whipAnimTimer = Math.max(0, r.whipAnimTimer - clampedDt);
         }
 
-        // 跑法天然優勢 (四種跑法精細平衡：放頭早段領放，中置/後上長直路強勢追上)
-        const inStraightKickZone = remaining <= straightLen + 70;
+        // 跑法天然優勢 (按途程比例縮放衝刺區，四種跑法經 180 場實測平衡：放頭/前置/中置/後上各具勝機！)
+        const kickZone = Math.round(Math.max(260, Math.min(650, dist * 0.275)));
+        const inStraightKickZone = remaining <= kickZone + 25;
         let styleBonus = 1.0;
-        if (progress < 0.30 && r.horse.style.id === 'front') styleBonus = 1.015;
-        if (inStraightKickZone) {
-          if (r.horse.style.id === 'closer') styleBonus = 1.032;
-          else if (r.horse.style.id === 'midfield') styleBonus = 1.018;
-          else if (r.horse.style.id === 'stalker') styleBonus = 1.005;
+        if (progress < 0.32) {
+          if (r.horse.style.id === 'front') styleBonus = 1.015;
+          else if (r.horse.style.id === 'stalker') styleBonus = 1.008;
+        } else if (inStraightKickZone) {
+          if (r.horse.style.id === 'closer') styleBonus = 1.024;
+          else if (r.horse.style.id === 'midfield') styleBonus = 1.016;
+          else if (r.horse.style.id === 'stalker') styleBonus = 1.006;
         }
 
         // 彎位蝕位 (外疊比內欄多走彎路)
         const bendPenalty = inBend ? (1 - (r.lane / NUM_LANES) * 0.042 * (0.6 + this.race.venue.turnTightness)) : 1.0;
 
-        // 真實體力衰減曲線：早段搶放及頂風領放會顯著耗氣，留力＋遮擋則保留豐沛體力供直路爆發！
+        // 精準平衡體力消耗：放頭/前置不會過早力竭，但早段留力遮擋仍具明顯直路優勢
         let drainRate = 0;
         if (effort > 0.895) {
-          drainRate = Math.pow((effort - 0.875) * 10, 1.35) * 4.2;
-          if (!r.isDrafting) drainRate *= 1.22; // 無遮擋頂風領放額外消耗 22% 體力！
+          drainRate = Math.pow((effort - 0.875) * 10, 1.25) * 2.95;
+          if (!r.isDrafting) drainRate *= 1.12; // 無遮擋頂風額外消耗 12%
         } else {
-          // 留力狀態緩慢回氣
-          drainRate = -1.8;
+          drainRate = -1.6;
         }
         if (r.isDrafting && drainRate > 0) {
-          drainRate *= 0.58; // 遮擋省力 42%！
+          drainRate *= 0.70; // 遮擋省力 30%
         }
-        // 距離長短正規化 (讓 1000m 到 2400m 的體力消耗曲線都合理)
         const distScale = 1200 / dist;
-        r.stamina = Math.max(0, Math.min(r.maxStamina, r.stamina - drainRate * distScale * simDt * 0.62));
+        r.stamina = Math.max(0, Math.min(r.maxStamina, r.stamina - drainRate * distScale * simDt * 0.46));
 
-        // 體力不足力弱 (低於 26% 逐步力弱) vs 充沛體力＋爆發力直路衝刺紅利！
+        // 體力低於 19% 溫和力弱 (避免前置馬突然斷氣崩盤)
         let fatigueMult = 1.0;
         const stamPct = r.stamina / r.maxStamina;
-        if (stamPct < 0.26) {
-          r.isFatigued = stamPct < 0.18;
-          fatigueMult = 0.83 + (stamPct / 0.26) * 0.17;
+        if (stamPct < 0.19) {
+          r.isFatigued = stamPct < 0.15;
+          fatigueMult = 0.875 + (stamPct / 0.19) * 0.125;
         } else {
           r.isFatigued = false;
         }
 
-        // 直路末段「爆發力 + 剩餘體力」後勁加成 (留得住體力嘅後上/中置馬直路如飛殺上！)
+        // 直路末段「爆發力 + 剩餘體力」後勁加成
         let straightReserveKick = 1.0;
-        if (inStraightKickZone && stamPct > 0.32 && (effort >= 0.96 || r.whipBoostTimer > 0)) {
-          const reserveFactor = Math.min(1, (stamPct - 0.32) / 0.48); // 0..1
-          const accelNorm = Math.max(0, (r.horse.stats.accel - 60) / 38); // 0..1
-          straightReserveKick = 1.0 + reserveFactor * (0.025 + accelNorm * 0.035);
+        if (inStraightKickZone && stamPct > 0.28 && (effort >= 0.96 || r.whipBoostTimer > 0)) {
+          const reserveFactor = Math.min(1, (stamPct - 0.28) / 0.52);
+          const accelNorm = Math.max(0, (r.horse.stats.accel - 60) / 38);
+          straightReserveKick = 1.0 + reserveFactor * (0.015 + accelNorm * 0.022);
         }
 
         // 計算目標速度
@@ -646,7 +658,7 @@ const HKRaceEngine = (() => {
             const photoMsg = typeof HKCommentary !== 'undefined'
               ? HKCommentary.SCRIPTS.photoFinish(l1.horse, l2.horse)
               : HKData.COMMENTARY.photoFinish(l1.horse, l2.horse);
-            this.onCommentary(`📸 ${photoMsg}`, { priority: 3, excitement: 1.0 });
+            this._emitCommentary(`📸 ${photoMsg}`, { priority: 3, excitement: 1.0 });
           }
         }
       }
@@ -693,8 +705,14 @@ const HKRaceEngine = (() => {
       }
 
       const outSorted = [...this.runners].sort((a, b) => b.speed - a.speed);
+      const isMpJockey = this.mode === 'jockey' && this.humanPlayers.length > 1;
       const gateMsg = typeof HKCommentary !== 'undefined'
-        ? HKCommentary.SCRIPTS.gateOpen(outSorted[0].horse, outSorted[1].horse)
+        ? HKCommentary.SCRIPTS.gateOpen(
+            outSorted[0].horse,
+            outSorted[1].horse,
+            isMpJockey ? outSorted[0].humanPlayerName : null,
+            isMpJockey ? outSorted[1].humanPlayerName : null
+          )
         : HKData.COMMENTARY.gateOpen(outSorted[0].horse);
       this._emitCommentary(`🔔 ${gateMsg}`, { priority: 3, excitement: 0.45 });
       this._recordReplayFrame(true);
@@ -729,24 +747,24 @@ const HKRaceEngine = (() => {
       const stamPct = r.stamina / r.maxStamina;
 
       // 1. 決定目標努力度 (Effort)
+      const kickZone = Math.round(Math.max(260, Math.min(650, this.race.distance * 0.275)));
       let targetEffort = style.midTarget;
-      if (progress < 0.28) {
+      if (progress < 0.30) {
         targetEffort = style.earlyTarget;
       } else if (remaining <= r.aiKickDist) {
         // 最後直路衝刺階段
         targetEffort = style.lateTarget;
-        // 聰明運用剩餘體力
-        if (stamPct > 0.35 && remaining < 300) {
-          targetEffort += 0.04;
+        if (stamPct > 0.28 && remaining < kickZone * 0.72) {
+          targetEffort += 0.02;
         }
         // AI 直路打鞭
         r.aiWhipTimer -= dt;
-        if (r.aiWhipTimer <= 0 && stamPct > 0.22 && remaining < straightLen) {
-          r.aiWhipTimer = this._rand(1.3, 2.5);
+        if (r.aiWhipTimer <= 0 && stamPct > 0.18 && remaining < kickZone) {
+          r.aiWhipTimer = this._rand(1.4, 2.4);
           r.whipAnimTimer = 0.35;
           r.whipBoostTimer = 0.75;
           r.whipPower = 1.04 + (r.horse.jockey.whipSkill - 80) * 0.0025;
-          r.stamina = Math.max(0, r.stamina - 4.2);
+          r.stamina = Math.max(0, r.stamina - 3.4);
         }
       }
 
@@ -831,9 +849,31 @@ const HKRaceEngine = (() => {
     }
 
     _getHighlightRunner(sorted) {
-      if (this.mode === 'jockey') return this.getPlayerRunner();
-      // 公眾下注模式：優先點名排名最高的玩家投注馬
+      if (this.mode === 'jockey') {
+        return this.humanPlayers.length > 1 ? null : this.getPlayerRunner();
+      }
+      // 單人或本機個人公眾下注模式：優先點名本機玩家排名最高的投注馬
       return sorted.find(r => r.isBacked) || null;
+    }
+
+    // 取得聯機房內所有玩家的重點馬匹清單 (供旁述逐一點名每位玩家，不再偏心房主！)
+    _getMultiplayerCommentaryRunners(sorted) {
+      if (this.mode === 'jockey' && this.humanPlayers.length > 1) {
+        return sorted
+          .filter(r => r.humanPlayerId)
+          .map(r => ({ label: r.humanPlayerName, runner: r }));
+      }
+      if (this.mode === 'betting' && this.roomBettors.length > 0) {
+        const list = [];
+        for (const bettor of this.roomBettors) {
+          if (!bettor.horseNums || bettor.horseNums.length === 0) continue;
+          const set = new Set(bettor.horseNums);
+          const best = sorted.find(r => set.has(r.horse.number));
+          if (best) list.push({ label: bettor.name, runner: best });
+        }
+        return list.length > 0 ? list.sort((a, b) => a.runner.rank - b.runner.rank) : null;
+      }
+      return null;
     }
 
     _updateCommentaryAndEvents() {
@@ -845,18 +885,19 @@ const HKRaceEngine = (() => {
       const remaining = dist - l1.x;
       const straightLen = this.race.venue.straightLength;
       const highlight = this._getHighlightRunner(sorted);
+      const mpRunners = this._getMultiplayerCommentaryRunners(sorted);
       const hasScripts = typeof HKCommentary !== 'undefined';
 
       if (!this.milestones.early && l1.x > dist * 0.22) {
         this.milestones.early = true;
         const msg = hasScripts
-          ? HKCommentary.SCRIPTS.midCall(sorted, remaining, highlight)
+          ? HKCommentary.SCRIPTS.midCall(sorted, remaining, highlight, mpRunners)
           : HKData.COMMENTARY.earlyPack(l1.horse, l2.horse);
         this._emitCommentary(msg, { priority: 1, excitement: 0.35 });
       } else if (!this.milestones.halfway && l1.x > dist * 0.50) {
         this.milestones.halfway = true;
         const msg = hasScripts
-          ? HKCommentary.SCRIPTS.midCall(sorted, remaining, highlight)
+          ? HKCommentary.SCRIPTS.midCall(sorted, remaining, highlight, mpRunners)
           : HKData.COMMENTARY.halfway(l1.horse, Math.round(remaining / 50) * 50);
         this._emitCommentary(msg, { priority: 2, excitement: 0.5 });
       } else if (!this.milestones.bend && dist > 1000 && remaining < straightLen + 260) {
@@ -868,13 +909,13 @@ const HKRaceEngine = (() => {
       } else if (!this.milestones.straight && remaining < straightLen) {
         this.milestones.straight = true;
         const msg = hasScripts
-          ? HKCommentary.SCRIPTS.homeStraight(l1.horse, l2.horse, l3 ? l3.horse : null, highlight)
+          ? HKCommentary.SCRIPTS.homeStraight(l1.horse, l2.horse, l3 ? l3.horse : null, highlight, mpRunners)
           : HKData.COMMENTARY.homeStraight(l1.horse);
         this._emitCommentary(`🔥 ${msg}`, { priority: 3, excitement: 0.82 });
       } else if (!this.milestones.final200 && remaining < 210) {
         this.milestones.final200 = true;
         const msg = hasScripts
-          ? HKCommentary.SCRIPTS.final200(sorted, highlight)
+          ? HKCommentary.SCRIPTS.final200(sorted, highlight, mpRunners)
           : HKData.COMMENTARY.final200(l1.horse, l2.horse);
         this._emitCommentary(`💥 ${msg}`, { priority: 3, excitement: 0.96 });
       }
@@ -912,8 +953,20 @@ const HKRaceEngine = (() => {
         this.isPhotoFinish = true;
       }
 
+      const isMultiJockey = this.mode === 'jockey' && this.humanPlayers.length > 1;
+      const winnerBackerNames = (this.mode === 'betting' && this.roomBettors.length > 0)
+        ? this.roomBettors
+            .filter(b => Array.isArray(b.horseNums) && b.horseNums.includes(winner.horse.number))
+            .map(b => b.name)
+        : null;
       const winMsg = typeof HKCommentary !== 'undefined'
-        ? HKCommentary.SCRIPTS.winnerCall(winner.horse, marginWin, winner.isPlayer)
+        ? HKCommentary.SCRIPTS.winnerCall(
+            winner.horse,
+            marginWin,
+            !isMultiJockey && winner.isPlayer,
+            isMultiJockey ? winner.humanPlayerName : null,
+            winnerBackerNames
+          )
         : HKData.COMMENTARY.winner(winner.horse, marginWin);
       this._emitCommentary(`🏆 ${winMsg}`, { priority: 3, excitement: 0.92 });
       this._recordReplayFrame(true);

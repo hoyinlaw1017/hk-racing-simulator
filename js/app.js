@@ -74,6 +74,7 @@
     lastFrameTime: 0,
     oddsTimer: null,
     toastTimer: null,
+    mpNoticeTimer: null,
     // 終點影相與賽後重播狀態
     lastOutcome: null,
     pfZoom: 1,
@@ -138,6 +139,41 @@
   function getCurrentRace() {
     if (!state.meeting) return null;
     return state.meeting.races[state.currentRaceIdx] || state.meeting.races[0];
+  }
+
+  function getMyCurrentRaceBackedNums(targetRace = null) {
+    const r = targetRace || getCurrentRace();
+    if (!r || state.mode !== 'betting') return [];
+    const set = new Set();
+    state.tickets.forEach(t => {
+      if (t.raceNumber === r.raceNumber) t.picks.forEach(n => set.add(n));
+    });
+    state.allUpTickets.filter(t => t.status === 'active').forEach(t => {
+      t.legs.forEach(l => {
+        if (l.raceNumber === r.raceNumber && l.status === 'pending') {
+          set.add(l.horseNumber);
+        }
+      });
+    });
+    return Array.from(set);
+  }
+
+  function syncMyMpBets() {
+    if (!isMpRoom()) return;
+    const betCnt = state.tickets.length + state.allUpTickets.filter(x => x.status === 'active').length;
+    HKMultiplayer.syncMyBetPicks(betCnt, getMyCurrentRaceBackedNums());
+  }
+
+  function showMpRoomNotice(text) {
+    const el = $('mp-room-notice');
+    if (!el || !text) return;
+    el.textContent = text;
+    el.classList.remove('hidden');
+    try { HKSound.playClick(); } catch (_) {}
+    if (state.mpNoticeTimer) clearTimeout(state.mpNoticeTimer);
+    state.mpNoticeTimer = setTimeout(() => {
+      el.classList.add('hidden');
+    }, 5200);
   }
 
   // 初始化廣東話語音旁述系統與語音選單
@@ -391,6 +427,110 @@
     } catch (_) {}
   }
 
+  // 統一更新電腦版與手機版「開跑 / 準備」按鈕狀態（嚴格執行聯機全員準備守衛！）
+  function updateRaceStartButtons() {
+    const curRace = getCurrentRace();
+    const betBtn = $('btn-start-bet-race');
+    const jockeyBtn = $('btn-start-jockey-race');
+    const mobileBtn = $('btn-mobile-start-race');
+    if (!curRace) return;
+
+    if (isMpGuest()) {
+      if (betBtn) {
+        betBtn.textContent = `⏳ 等待房主開始第 ${curRace.raceNumber} 場「${curRace.name}」`;
+        betBtn.disabled = true;
+        betBtn.classList.add('control-locked');
+      }
+      if (jockeyBtn) {
+        jockeyBtn.textContent = `⏳ 等待房主開始第 ${curRace.raceNumber} 場「${curRace.name}」`;
+        jockeyBtn.disabled = true;
+        jockeyBtn.classList.add('control-locked');
+      }
+      if (mobileBtn) {
+        mobileBtn.disabled = false;
+        mobileBtn.classList.remove('control-locked');
+        mobileBtn.textContent = state.mpMyReady ? '✅ 已準備 (等房主)' : '✅ 點擊準備就緒';
+      }
+      return;
+    }
+
+    if (isMpHost()) {
+      const rm = HKMultiplayer.getRoom();
+      const unready = HKMultiplayer.getUnreadyPlayers();
+      const totalP = rm ? rm.players.length : 1;
+      const readyP = totalP - unready.length;
+
+      if (unready.length > 0) {
+        const names = unready.map(p => p.name).join('、');
+        const waitTxt = `⏳ 等待全體準備 (${readyP}/${totalP}，尚欠：${names})`;
+        if (betBtn) {
+          betBtn.disabled = true;
+          betBtn.classList.add('control-locked');
+          betBtn.textContent = waitTxt;
+        }
+        if (jockeyBtn) {
+          jockeyBtn.disabled = true;
+          jockeyBtn.classList.add('control-locked');
+          jockeyBtn.textContent = waitTxt;
+        }
+        if (mobileBtn) {
+          mobileBtn.disabled = true;
+          mobileBtn.classList.add('control-locked');
+          mobileBtn.textContent = `⏳ 等準備 (${readyP}/${totalP})`;
+        }
+        return;
+      }
+
+      const readyPrefix = totalP > 1 ? `全員就緒 (${totalP}/${totalP})！` : '';
+      if (betBtn) {
+        betBtn.disabled = false;
+        betBtn.classList.remove('control-locked');
+        betBtn.textContent = totalP > 1
+          ? `🏁 ${readyPrefix}開始第 ${curRace.raceNumber} 場「${curRace.name}」`
+          : `🏁 截止投注・開始第 ${curRace.raceNumber} 場「${curRace.name}」`;
+      }
+      if (jockeyBtn) {
+        jockeyBtn.disabled = false;
+        jockeyBtn.classList.remove('control-locked');
+        jockeyBtn.textContent = totalP > 1
+          ? `🏇 ${readyPrefix}開始第 ${curRace.raceNumber} 場「${curRace.name}」`
+          : `🏇 策騎上陣！開始第 ${curRace.raceNumber} 場「${curRace.name}」`;
+      }
+      if (mobileBtn) {
+        mobileBtn.disabled = false;
+        mobileBtn.classList.remove('control-locked');
+        mobileBtn.textContent = totalP > 1
+          ? `🏁 全員就緒！第${curRace.raceNumber}場開跑`
+          : (state.mode === 'betting'
+            ? `🏁 第${curRace.raceNumber}場開跑`
+            : `🏇 第${curRace.raceNumber}場開跑`);
+      }
+      return;
+    }
+
+    // 單人模式
+    if (betBtn) {
+      betBtn.disabled = false;
+      betBtn.classList.remove('control-locked');
+      betBtn.textContent = `🏁 截止投注・開始第 ${curRace.raceNumber} 場「${curRace.name}」`;
+    }
+    if (jockeyBtn) {
+      jockeyBtn.disabled = false;
+      jockeyBtn.classList.remove('control-locked');
+      jockeyBtn.textContent = `🏇 策騎上陣！開始第 ${curRace.raceNumber} 場「${curRace.name}」`;
+    }
+    if (mobileBtn) {
+      mobileBtn.disabled = false;
+      mobileBtn.classList.remove('control-locked');
+      if (state.mode === 'betting') {
+        mobileBtn.textContent = `🏁 第${curRace.raceNumber}場開跑`;
+      } else {
+        const h = curRace.horses.find(x => x.number === state.jockeyMountNum) || curRace.horses[0];
+        mobileBtn.textContent = h ? `🏇 第${curRace.raceNumber}場 騎${h.number}號` : '🏇 策騎上陣！';
+      }
+    }
+  }
+
   function updateMobileStickyBar() {
     const scrollBtn = $('btn-mobile-scroll-panel');
     const startBtn = $('btn-mobile-start-race');
@@ -399,20 +539,14 @@
 
     if (isMpGuest()) {
       scrollBtn.textContent = state.mode === 'betting' ? '🎫 投注/過關' : '🐎 選座騎';
-      startBtn.textContent = state.mpMyReady ? '✅ 已準備 (等房主)' : '✅ 點擊準備就緒';
-      return;
-    }
-
-    if (state.mode === 'betting') {
+    } else if (state.mode === 'betting') {
       const activeAllUp = state.allUpTickets.filter(t => t.status === 'active').length;
       const cnt = state.tickets.length + activeAllUp;
       scrollBtn.textContent = cnt > 0 ? `🎫 投注/過關 (${cnt})` : '🎫 前往投注';
-      startBtn.textContent = `🏁 第${curRace.raceNumber}場開跑`;
     } else {
-      const h = curRace.horses.find(x => x.number === state.jockeyMountNum) || curRace.horses[0];
       scrollBtn.textContent = '👁️ 視角/操控';
-      startBtn.textContent = h ? `🏇 第${curRace.raceNumber}場 騎${h.number}號` : '🏇 策騎上陣！';
     }
+    updateRaceStartButtons();
   }
 
   function updateTopbar() {
@@ -547,24 +681,8 @@
       previewBanner.classList.add('hidden');
     }
 
-    // 更新開跑按鈕文案 (聯機客端改為等待房主開跑，避免不同步)
-    if (curRace) {
-      if (isMpGuest()) {
-        $('btn-start-bet-race').textContent = `⏳ 等待房主開始第 ${curRace.raceNumber} 場「${curRace.name}」`;
-        $('btn-start-jockey-race').textContent = `⏳ 等待房主開始第 ${curRace.raceNumber} 場「${curRace.name}」`;
-        $('btn-start-bet-race').disabled = true;
-        $('btn-start-jockey-race').disabled = true;
-        $('btn-start-bet-race').classList.add('control-locked');
-        $('btn-start-jockey-race').classList.add('control-locked');
-      } else {
-        $('btn-start-bet-race').disabled = false;
-        $('btn-start-jockey-race').disabled = false;
-        $('btn-start-bet-race').classList.remove('control-locked');
-        $('btn-start-jockey-race').classList.remove('control-locked');
-        $('btn-start-bet-race').textContent = `🏁 截止投注・開始第 ${curRace.raceNumber} 場「${curRace.name}」`;
-        $('btn-start-jockey-race').textContent = `🏇 策騎上陣！開始第 ${curRace.raceNumber} 場「${curRace.name}」`;
-      }
-    }
+    // 更新開跑按鈕狀態 (包含聯機全員準備守衛)
+    updateRaceStartButtons();
   }
 
   // ==================== 賽前大堂渲染 ====================
@@ -861,7 +979,7 @@
             state.tickets.splice(idx, 1);
             updateTopbar();
             renderBettingPanel();
-            if (isMpRoom()) HKMultiplayer.setMyReady(state.mpMyReady, state.tickets.length + state.allUpTickets.filter(x => x.status === 'active').length);
+            syncMyMpBets();
             HKSound.playClick();
           }
         });
@@ -909,7 +1027,7 @@
             updateTopbar();
             renderBettingPanel();
             renderMeetingSchedule();
-            if (isMpRoom()) HKMultiplayer.setMyReady(state.mpMyReady, state.tickets.length + state.allUpTickets.filter(x => x.status === 'active').length);
+            syncMyMpBets();
             HKSound.playClick();
           }
         });
@@ -1021,7 +1139,7 @@
       renderBettingPanel();
       renderMeetingSchedule();
       renderRaceCard();
-      if (isMpRoom()) HKMultiplayer.setMyReady(state.mpMyReady, state.tickets.length + state.allUpTickets.filter(x => x.status === 'active').length);
+      syncMyMpBets();
       HKSound.playBetConfirm();
       return;
     }
@@ -1054,7 +1172,7 @@
     updateTopbar();
     renderBettingPanel();
     renderRaceCard();
-    if (isMpRoom()) HKMultiplayer.setMyReady(state.mpMyReady, state.tickets.length + state.allUpTickets.filter(x => x.status === 'active').length);
+    syncMyMpBets();
     HKSound.playBetConfirm();
   }
 
@@ -1088,6 +1206,15 @@
       alert('請等待房主按下開始賽事！你可以先按「我已準備就緒」。');
       return;
     }
+    if (isMpHost()) {
+      const unready = HKMultiplayer.getUnreadyPlayers();
+      if (unready.length > 0) {
+        const names = unready.map(p => p.name).join('、');
+        alert(`尚有玩家未準備完成（${names}）！請等待全體房內玩家皆按下「我已準備就緒」後再開賽。`);
+        updateRaceStartButtons();
+        return;
+      }
+    }
     const curRace = getCurrentRace();
     if (!curRace || curRace.status !== 'open') return;
 
@@ -1101,29 +1228,28 @@
       refundAllTickets(false);
     }
 
+    const betHorseNumsArr = getMyCurrentRaceBackedNums(curRace);
+
     // 若為聯機房主：產生確定性隨機種子 raceSeed，鎖定第 1 場開始後的設定並同步給所有成員！
     state.raceResultsShown = false;
     const raceSeed = Math.floor(Math.random() * 0x7fffffff);
     let mpHumanPlayers = null;
+    let mpRoomBettors = [];
     if (isMpHost()) {
-      mpHumanPlayers = HKMultiplayer.hostStartRace(state.currentRaceIdx, curRace, raceSeed);
+      const startPack = HKMultiplayer.hostStartRace(state.currentRaceIdx, curRace, raceSeed, betHorseNumsArr);
+      if (!startPack) {
+        alert('尚有玩家未準備完成，無法開賽！');
+        updateRaceStartButtons();
+        return;
+      }
+      mpHumanPlayers = startPack.humanPlayers;
+      mpRoomBettors = startPack.roomBettors || [];
       const myHp = mpHumanPlayers && mpHumanPlayers.find(hp => hp.id === HKMultiplayer.getMyId());
       if (myHp) state.jockeyMountNum = myHp.horseNum;
       updateTopbar();
     }
 
     curRace.status = 'racing';
-    const betHorseNums = new Set();
-    if (state.mode === 'betting') {
-      state.tickets.forEach(t => t.picks.forEach(n => betHorseNums.add(n)));
-      state.allUpTickets.filter(t => t.status === 'active').forEach(t => {
-        t.legs.forEach(l => {
-          if (l.raceNumber === curRace.raceNumber && l.status === 'pending') {
-            betHorseNums.add(l.horseNumber);
-          }
-        });
-      });
-    }
 
     // 設定渲染視角 (騎師模式依偏好，公眾下注模式固定橫向電視直播)
     state.renderer.setViewMode(state.mode === 'jockey' ? state.jockeyViewMode : 'side');
@@ -1135,7 +1261,8 @@
       localPlayerId: isMpHost() ? HKMultiplayer.getMyId() : 'local',
       playerHorseNum: state.mode === 'jockey' ? state.jockeyMountNum : null,
       humanPlayers: mpHumanPlayers,
-      betHorseNums: Array.from(betHorseNums),
+      betHorseNums: betHorseNumsArr,
+      roomBettors: mpRoomBettors,
       onCommentary: (msg, meta = {}) => {
         $('live-commentary').textContent = msg;
         // 下注模式客端已用同種子本地 60fps 運算及自動旁述，只需於騎師模式廣播評述
@@ -1165,8 +1292,11 @@
       }
     });
 
-    // 準備直播 UI
-    _prepareLiveRaceUI(state.race, Array.from(betHorseNums));
+    // 準備直播 UI (聯機模式傳入全員資訊讓廣東話賽前旁述逐一點名！)
+    const mpContext = isMpHost()
+      ? { mode: state.mode, humanPlayers: mpHumanPlayers || [], roomBettors: mpRoomBettors }
+      : null;
+    _prepareLiveRaceUI(state.race, betHorseNumsArr, mpContext);
 
     state.lastFrameTime = performance.now();
     if (state.rafId) cancelAnimationFrame(state.rafId);
@@ -1187,17 +1317,8 @@
     const myHp = (msg.humanPlayers || []).find(hp => hp.id === myId);
     if (myHp) state.jockeyMountNum = myHp.horseNum;
 
-    const betHorseNums = new Set();
-    if (state.mode === 'betting') {
-      state.tickets.forEach(t => t.picks.forEach(n => betHorseNums.add(n)));
-      state.allUpTickets.filter(t => t.status === 'active').forEach(t => {
-        t.legs.forEach(l => {
-          if (l.raceNumber === state.race.raceNumber && l.status === 'pending') {
-            betHorseNums.add(l.horseNumber);
-          }
-        });
-      });
-    }
+    const betHorseNumsArr = getMyCurrentRaceBackedNums(state.race);
+    const mpRoomBettors = Array.isArray(msg.roomBettors) ? msg.roomBettors : [];
 
     state.renderer.setViewMode(state.mode === 'jockey' ? state.jockeyViewMode : 'side');
     syncViewModeUI();
@@ -1207,7 +1328,8 @@
       state.engine = new HKRaceEngine.RaceEngine(state.race, {
         mode: 'betting',
         seed: msg.raceSeed,
-        betHorseNums: Array.from(betHorseNums),
+        betHorseNums: betHorseNumsArr,
+        roomBettors: mpRoomBettors,
         onCommentary: (cMsg, meta = {}) => {
           $('live-commentary').textContent = cMsg;
           if (typeof HKCommentary !== 'undefined' && HKCommentary.isEnabled()) {
@@ -1228,21 +1350,26 @@
         state.mode,
         myId,
         msg.humanPlayers || [],
-        Array.from(betHorseNums)
+        betHorseNumsArr
       );
     }
 
-    _prepareLiveRaceUI(state.race, Array.from(betHorseNums));
+    const mpContext = {
+      mode: state.mode,
+      humanPlayers: msg.humanPlayers || [],
+      roomBettors: mpRoomBettors
+    };
+    _prepareLiveRaceUI(state.race, betHorseNumsArr, mpContext);
 
     state.lastFrameTime = performance.now();
     if (state.rafId) cancelAnimationFrame(state.rafId);
     state.rafId = requestAnimationFrame(raceLoop);
   }
 
-  function _prepareLiveRaceUI(race, betHorseNumsArr) {
+  function _prepareLiveRaceUI(race, betHorseNumsArr, mpContext = null) {
     showView('race');
     const introText = typeof HKCommentary !== 'undefined'
-      ? HKCommentary.SCRIPTS.preRaceIntro(race, betHorseNumsArr)
+      ? HKCommentary.SCRIPTS.preRaceIntro(race, betHorseNumsArr, mpContext)
       : `${race.venue.name} 第${race.raceNumber}場「${race.name}」(${race.distance}米) 馬匹已入閘！`;
     $('live-commentary').textContent = `🎙️ ${introText}`;
     if (typeof HKCommentary !== 'undefined' && HKCommentary.isEnabled()) {
@@ -1870,6 +1997,9 @@
           el.classList.toggle('error', isErr);
         }
       },
+      onRoomNotice: (text) => {
+        showMpRoomNotice(text);
+      },
       onRoomUpdate: (rm) => {
         renderMpRoomBar(rm);
         renderMpResultsCard();
@@ -1884,6 +2014,7 @@
             if (me.mountNum) state.jockeyMountNum = me.mountNum;
           }
           updateTopbar();
+          updateRaceStartButtons();
           if (state.race) {
             renderRaceCard();
             if (state.mode === 'jockey') renderJockeyPanel();
@@ -2047,8 +2178,12 @@
         const crown = p.isHost ? '👑 ' : '';
         const roleSub = rm.mode === 'jockey'
           ? `座騎 #${p.mountNum || '-'}`
-          : `籌碼 ${fmtMoney(p.balance ?? 10000)}`;
-        const readyTxt = p.ready ? '✅ 已準備' : '⏳ 準備中';
+          : `籌碼 ${fmtMoney(p.balance ?? 10000)}${p.betCount > 0 ? `・${p.betCount}注` : ''}`;
+        const readyHtml = p.isHost
+          ? '<span class="mp-ready-ok">👑 房主就緒</span>'
+          : (p.ready
+            ? '<span class="mp-ready-ok">✅ 已準備</span>'
+            : '<span class="mp-ready-wait">⏳ 未準備</span>');
         slots.push(`
           <div class="mp-player-card ${isMe ? 'is-me' : ''}">
             <div class="mp-p-top">
@@ -2057,7 +2192,7 @@
             </div>
             <div class="mp-p-meta">
               <span>${roleSub}</span>
-              <span>${readyTxt}</span>
+              <span>${readyHtml}</span>
             </div>
           </div>
         `);
@@ -2066,6 +2201,7 @@
       }
     }
     strip.innerHTML = slots.join('');
+    updateRaceStartButtons();
   }
 
   function renderMpResultsCard() {
@@ -2361,8 +2497,9 @@
       if (!isMpGuest()) return;
       HKSound.playClick();
       state.mpMyReady = !state.mpMyReady;
+      $('btn-mp-ready').textContent = state.mpMyReady ? '✅ 已準備 (點擊取消)' : '✅ 我已準備就緒';
       const betCnt = state.tickets.length + state.allUpTickets.filter(x => x.status === 'active').length;
-      HKMultiplayer.setMyReady(state.mpMyReady, betCnt);
+      HKMultiplayer.setMyReady(state.mpMyReady, betCnt, getMyCurrentRaceBackedNums());
       updateMobileStickyBar();
     });
 

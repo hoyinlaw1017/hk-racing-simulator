@@ -29,10 +29,12 @@ const HKMultiplayer = (() => {
   let helloRetryTimer = null;
   let guestLastSeen = new Map(); // playerId -> timestamp
   let hostLastSeen = 0;
+  let sentUnloadBye = false;
 
   let callbacks = {
     onStatus: () => {},
     onRoomUpdate: () => {},
+    onRoomNotice: () => {},
     onMeetingSync: () => {},
     onRaceStart: () => {},
     onRaceFrame: () => {},
@@ -82,26 +84,37 @@ const HKMultiplayer = (() => {
     return typeof window !== 'undefined' && typeof window.mqtt !== 'undefined' && typeof window.mqtt.connect === 'function';
   }
 
-  function _publish(topic, payload) {
-    if (!client || !client.connected) return;
+  function _publish(topic, payload, qos = 0, cb = null) {
+    if (!client || !client.connected) {
+      if (cb) cb();
+      return;
+    }
     try {
-      client.publish(topic, JSON.stringify(payload), { qos: 0, retain: false });
-    } catch (_) {}
+      client.publish(topic, JSON.stringify(payload), { qos, retain: false }, cb || undefined);
+    } catch (_) {
+      if (cb) cb();
+    }
   }
 
-  function _broadcast(msg) {
+  function _broadcast(msg, qos = 0, cb = null) {
+    if (role !== 'host' || !roomCode) {
+      if (cb) cb();
+      return;
+    }
+    _publish(getTopics(roomCode).toAll, msg, qos, cb);
+  }
+
+  function _sendToPlayer(playerId, msg, qos = 1) {
     if (role !== 'host' || !roomCode) return;
-    _publish(getTopics(roomCode).toAll, msg);
+    _publish(getTopics(roomCode).toPlayer(playerId), msg, qos);
   }
 
-  function _sendToPlayer(playerId, msg) {
-    if (role !== 'host' || !roomCode) return;
-    _publish(getTopics(roomCode).toPlayer(playerId), msg);
-  }
-
-  function _sendToHost(msg) {
-    if (role !== 'guest' || !roomCode) return;
-    _publish(getTopics(roomCode).toHost, { ...msg, from: myId });
+  function _sendToHost(msg, qos = 0, cb = null) {
+    if (role !== 'guest' || !roomCode) {
+      if (cb) cb();
+      return;
+    }
+    _publish(getTopics(roomCode).toHost, { ...msg, from: myId }, qos, cb);
   }
 
   function _cleanRoomForWire(r) {
@@ -110,29 +123,57 @@ const HKMultiplayer = (() => {
     return wire;
   }
 
+  function _emitRoomNotice(text) {
+    if (!text) return;
+    if (role === 'host' && roomCode) {
+      _broadcast({ type: 'room_notice', text }, 1);
+    }
+    callbacks.onRoomNotice(text);
+  }
+
   function _syncRoomToAll() {
     if (role === 'host' && room) {
+      room.seq = (room.seq || 0) + 1;
       const wireRoom = _cleanRoomForWire(room);
-      _broadcast({ type: 'room_state', room: wireRoom });
+      _broadcast({ type: 'room_state', room: wireRoom }, 1);
       callbacks.onRoomUpdate(room);
     }
   }
 
-  // 連線至指定 WSS Broker (含逾時保護)
-  function _connectBroker(brokerKey) {
+  function getUnreadyPlayers() {
+    if (!room || !Array.isArray(room.players)) return [];
+    return room.players.filter(p => !p.isHost && !p.ready);
+  }
+
+  function areAllPlayersReady() {
+    return getUnreadyPlayers().length === 0;
+  }
+
+  // 連線至指定 WSS Broker (含逾時保護與 MQTT Last Will 斷線即時通知!)
+  function _connectBroker(brokerKey, opts = {}) {
     return new Promise((resolve, reject) => {
       const info = BROKERS[brokerKey] || BROKERS.E;
       let done = false;
-      const cid = randomId('hkr');
+      const cid = opts.clientId || randomId('hkr');
+      const connectOpts = {
+        clientId: cid,
+        clean: true,
+        connectTimeout: 8000,
+        reconnectPeriod: 1500,
+        keepalive: 10
+      };
+      if (opts.will && opts.will.topic) {
+        connectOpts.will = {
+          topic: opts.will.topic,
+          payload: JSON.stringify(opts.will.payload),
+          qos: 1,
+          retain: false
+        };
+      }
+
       let c = null;
       try {
-        c = window.mqtt.connect(info.url, {
-          clientId: cid,
-          clean: true,
-          connectTimeout: 8000,
-          reconnectPeriod: 2000,
-          keepalive: 30
-        });
+        c = window.mqtt.connect(info.url, connectOpts);
       } catch (e) {
         reject(e);
         return;
@@ -165,12 +206,22 @@ const HKMultiplayer = (() => {
     });
   }
 
-  async function _connectHostWithFallback() {
+  async function _connectHostWithFallback(cid) {
+    const codeE = generateRoomCode('E');
     try {
-      return await _connectBroker('E');
+      const conn = await _connectBroker('E', {
+        clientId: cid,
+        will: { topic: getTopics(codeE).toAll, payload: { type: 'host_bye' } }
+      });
+      return { ...conn, roomCode: codeE };
     } catch (_) {
       callbacks.onStatus('主通道繁忙，正自動切換至備援通道...');
-      return await _connectBroker('H');
+      const codeH = generateRoomCode('H');
+      const conn = await _connectBroker('H', {
+        clientId: cid,
+        will: { topic: getTopics(codeH).toAll, payload: { type: 'host_bye' } }
+      });
+      return { ...conn, roomCode: codeH };
     }
   }
 
@@ -180,20 +231,23 @@ const HKMultiplayer = (() => {
       throw new Error('聯機模組 (MQTT) 載入失敗，請檢查網絡並重新整理頁面。');
     }
     leaveRoom(true);
+    sentUnloadBye = false;
 
     myName = (playerName || '房主').trim().slice(0, 12) || '房主';
     callbacks.onStatus('正在連線至雲端實時房間通道...');
 
-    const conn = await _connectHostWithFallback();
+    const cid = randomId('hkr');
+    const conn = await _connectHostWithFallback(cid);
     client = conn.client;
     role = 'host';
     myId = conn.clientId;
-    roomCode = generateRoomCode(conn.brokerKey);
+    roomCode = conn.roomCode;
     const topics = getTopics(roomCode);
 
     room = {
       code: roomCode,
       hostId: myId,
+      seq: 1,
       mode: mode || 'betting',
       meetingTemplateId: meetingTemplateId || 'hkir',
       locked: false,
@@ -208,6 +262,7 @@ const HKMultiplayer = (() => {
           ready: true,
           mountNum: initialMeeting ? (initialMeeting.races[0].tipsterPicks[0] || 1) : 1,
           betCount: 0,
+          pickedHorses: [],
           totalPrize: 0,
           racePrizeDelta: 0,
           wins: 0,
@@ -218,10 +273,17 @@ const HKMultiplayer = (() => {
     };
 
     await new Promise((resolve, reject) => {
-      client.subscribe(topics.toHost, { qos: 0 }, (err) => {
+      client.subscribe(topics.toHost, { qos: 1 }, (err) => {
         if (err) reject(err);
         else resolve();
       });
+    });
+
+    // 若房主網絡短暫閃斷後自動重連，立即重新訂閱並廣播最新房間狀態
+    client.on('connect', () => {
+      if (role !== 'host' || !room) return;
+      try { client.subscribe(topics.toHost, { qos: 1 }); } catch (_) {}
+      _syncRoomToAll();
     });
 
     client.on('message', (topic, buf) => {
@@ -232,24 +294,32 @@ const HKMultiplayer = (() => {
       _handleHostMessage(msg);
     });
 
-    // 定期廣播心跳 + 清理長時間無回應的離線客端 (30秒逾時)
+    // 高頻 2 秒心跳 + 9 秒無回應快速移出斷線客端，並攜帶 seq 供客端自動補齊狀態！
     heartbeatTimer = setInterval(() => {
       if (role !== 'host' || !room) return;
-      _broadcast({ type: 'hb', ts: Date.now() });
+      _broadcast({
+        type: 'hb',
+        ts: Date.now(),
+        seq: room.seq || 0,
+        pCount: room.players.length
+      }, 0);
       const now = Date.now();
-      let changed = false;
+      const droppedNames = [];
       room.players = room.players.filter(p => {
         if (p.isHost) return true;
         const last = guestLastSeen.get(p.id) || now;
-        if (now - last > 30000) {
+        if (now - last > 9000) {
           guestLastSeen.delete(p.id);
-          changed = true;
+          droppedNames.push(p.name);
           return false;
         }
         return true;
       });
-      if (changed) _syncRoomToAll();
-    }, 4000);
+      if (droppedNames.length > 0) {
+        _syncRoomToAll();
+        _emitRoomNotice(`⚠️ ${droppedNames.join('、')} 連線中斷，已自動離開房間 (${room.players.length}/${MAX_PLAYERS})`);
+      }
+    }, 2000);
 
     callbacks.onStatus(`房間 ${roomCode} 已開啟（${BROKERS[conn.brokerKey].name}，跨網絡秒連）`);
     callbacks.onRoomUpdate(room);
@@ -262,16 +332,29 @@ const HKMultiplayer = (() => {
 
     if (msg.type === 'hb') return;
 
+    if (msg.type === 'sync_req') {
+      const existing = room.players.find(p => p.id === pid);
+      if (existing) {
+        _sendToPlayer(pid, { type: 'room_state', room: _cleanRoomForWire(room) }, 1);
+      } else {
+        _sendToPlayer(pid, { type: 'kicked', reason: '你因切換背景或斷線已離開房間，請重新加入。' }, 1);
+      }
+      return;
+    }
+
     if (msg.type === 'bye') {
       guestLastSeen.delete(pid);
-      const before = room.players.length;
-      room.players = room.players.filter(p => p.id !== pid);
-      if (room.players.length !== before) _syncRoomToAll();
+      const leaving = room.players.find(p => p.id === pid);
+      if (leaving) {
+        room.players = room.players.filter(p => p.id !== pid);
+        _syncRoomToAll();
+        _emitRoomNotice(`🚪 ${leaving.name} 離開了房間 (${room.players.length}/${MAX_PLAYERS})`);
+      }
       return;
     }
 
     if (msg.type === 'hello') {
-      // 若同一玩家重送 hello，直接重送狀態即可
+      // 若同一玩家重送 hello，直接重送最新狀態即可
       const existing = room.players.find(p => p.id === pid);
       if (existing) {
         if (room._meetingRef) {
@@ -279,18 +362,18 @@ const HKMultiplayer = (() => {
             type: 'meeting_sync',
             meeting: room._meetingRef,
             currentRaceIdx: room.currentRaceIdx
-          });
+          }, 1);
         }
-        _sendToPlayer(pid, { type: 'room_state', room: _cleanRoomForWire(room) });
+        _sendToPlayer(pid, { type: 'room_state', room: _cleanRoomForWire(room) }, 1);
         return;
       }
 
       if (room.players.length >= MAX_PLAYERS) {
-        _sendToPlayer(pid, { type: 'reject', reason: '房間已滿（最多 4 人）！' });
+        _sendToPlayer(pid, { type: 'reject', reason: '房間已滿（最多 4 人）！' }, 1);
         return;
       }
       if (room.locked) {
-        _sendToPlayer(pid, { type: 'reject', reason: '該房間賽日已開跑並鎖定，請等待本賽日 8 場賽事完結後再加入！' });
+        _sendToPlayer(pid, { type: 'reject', reason: '該房間賽日已開跑並鎖定，請等待本賽日 8 場賽事完結後再加入！' }, 1);
         return;
       }
 
@@ -298,13 +381,15 @@ const HKMultiplayer = (() => {
       let defaultMount = 1;
       while (takenMounts.has(defaultMount) && defaultMount < 12) defaultMount++;
 
+      const joinName = (msg.name || '玩家').trim().slice(0, 12) || '玩家';
       room.players.push({
         id: pid,
-        name: (msg.name || '玩家').trim().slice(0, 12) || '玩家',
+        name: joinName,
         isHost: false,
         ready: false,
         mountNum: defaultMount,
         betCount: 0,
+        pickedHorses: [],
         totalPrize: 0,
         racePrizeDelta: 0,
         wins: 0,
@@ -316,9 +401,10 @@ const HKMultiplayer = (() => {
           type: 'meeting_sync',
           meeting: room._meetingRef,
           currentRaceIdx: room.currentRaceIdx
-        });
+        }, 1);
       }
       _syncRoomToAll();
+      _emitRoomNotice(`👋 ${joinName} 加入了房間 (${room.players.length}/${MAX_PLAYERS})`);
       return;
     }
 
@@ -326,14 +412,29 @@ const HKMultiplayer = (() => {
     if (!player) return;
 
     if (msg.type === 'set_ready') {
+      const prevReady = player.ready;
       player.ready = Boolean(msg.ready);
       if (typeof msg.betCount === 'number') player.betCount = msg.betCount;
+      if (Array.isArray(msg.pickedHorses)) {
+        player.pickedHorses = Array.from(new Set(msg.pickedHorses.map(Number).filter(Boolean)));
+      }
+      _syncRoomToAll();
+      if (prevReady !== player.ready) {
+        _emitRoomNotice(player.ready
+          ? `✅ ${player.name} 已準備就緒！`
+          : `⏳ ${player.name} 取消了準備`);
+      }
+    } else if (msg.type === 'sync_picks') {
+      if (typeof msg.betCount === 'number') player.betCount = msg.betCount;
+      if (Array.isArray(msg.pickedHorses)) {
+        player.pickedHorses = Array.from(new Set(msg.pickedHorses.map(Number).filter(Boolean)));
+      }
       _syncRoomToAll();
     } else if (msg.type === 'pick_mount') {
       const num = Number(msg.horseNum);
       const alreadyTaken = room.players.some(p => p.id !== pid && p.mountNum === num);
       if (alreadyTaken) {
-        _sendToPlayer(pid, { type: 'mount_rejected', reason: `${num}號馬已被其他玩家揀選，請改選另一匹座騎！` });
+        _sendToPlayer(pid, { type: 'mount_rejected', reason: `${num}號馬已被其他玩家揀選，請改選另一匹座騎！` }, 1);
       } else {
         player.mountNum = num;
         _syncRoomToAll();
@@ -362,26 +463,38 @@ const HKMultiplayer = (() => {
       throw new Error('請輸入正確的 6 位房間代碼！');
     }
     leaveRoom(true);
+    sentUnloadBye = false;
 
     myName = (playerName || '馬迷').trim().slice(0, 12) || '馬迷';
     const brokerKey = BROKERS[cleanCode[0]] ? cleanCode[0] : 'E';
     callbacks.onStatus(`正在透過 ${BROKERS[brokerKey].name} 連線房間 ${cleanCode}...`);
 
-    const conn = await _connectBroker(brokerKey);
+    const cid = randomId('hkr');
+    const topics = getTopics(cleanCode);
+    const conn = await _connectBroker(brokerKey, {
+      clientId: cid,
+      will: { topic: topics.toHost, payload: { type: 'bye', from: cid } }
+    });
     client = conn.client;
     role = 'guest';
     myId = conn.clientId;
     roomCode = cleanCode;
     hostLastSeen = Date.now();
 
-    const topics = getTopics(roomCode);
     const myTopic = topics.toPlayer(myId);
 
     await new Promise((resolve, reject) => {
-      client.subscribe([topics.toAll, myTopic], { qos: 0 }, (err) => {
+      client.subscribe([topics.toAll, myTopic], { qos: 1 }, (err) => {
         if (err) reject(err);
         else resolve();
       });
+    });
+
+    // 若客端網絡閃斷後重連，自動重新訂閱並請求房主同步最新成員狀態
+    client.on('connect', () => {
+      if (role !== 'guest' || !roomCode) return;
+      try { client.subscribe([topics.toAll, myTopic], { qos: 1 }); } catch (_) {}
+      if (room) _sendToHost({ type: 'sync_req' }, 1);
     });
 
     return new Promise((resolve, reject) => {
@@ -398,7 +511,7 @@ const HKMultiplayer = (() => {
       };
 
       const joinTimeout = setTimeout(() => {
-        finishReject(`找不到房間「${cleanCode}」或房主暫不在線，請確認房號及房主已開啟房間（並重新整理至最新版 v8）。`);
+        finishReject(`找不到房間「${cleanCode}」或房主暫不在線，請確認房號及房主已開啟房間（並重新整理頁面）。`);
       }, 11000);
 
       client.on('message', (topic, buf) => {
@@ -408,7 +521,13 @@ const HKMultiplayer = (() => {
         if (!msg || typeof msg !== 'object') return;
         hostLastSeen = Date.now();
 
-        if (msg.type === 'hb') return;
+        if (msg.type === 'hb') {
+          // 自癒檢查：若偵測房主狀態序號或人數更新了，立即向房主索取完整房間名單！
+          if (room && ((msg.seq && msg.seq > (room.seq || 0)) || (typeof msg.pCount === 'number' && msg.pCount !== room.players.length))) {
+            _sendToHost({ type: 'sync_req' }, 1);
+          }
+          return;
+        }
 
         if (msg.type === 'host_bye') {
           callbacks.onDisconnect('房主已關閉房間，已返回單人模式。');
@@ -416,8 +535,19 @@ const HKMultiplayer = (() => {
           return;
         }
 
+        if (msg.type === 'kicked') {
+          callbacks.onDisconnect(msg.reason || '已與房間中斷連線，返回單人模式。');
+          leaveRoom(true);
+          return;
+        }
+
         if (msg.type === 'reject') {
           finishReject(msg.reason || '無法加入該房間');
+          return;
+        }
+
+        if (msg.type === 'room_notice') {
+          callbacks.onRoomNotice(msg.text);
           return;
         }
 
@@ -463,55 +593,91 @@ const HKMultiplayer = (() => {
         }
       });
 
-      // 立即發送 hello，並在未收到房主回覆前每 1.3 秒重試一次
-      _sendToHost({ type: 'hello', name: myName });
+      // 立即發送 QoS 1 hello，並在未收到房主回覆前每 1.2 秒重試一次
+      _sendToHost({ type: 'hello', name: myName }, 1);
       helloRetryTimer = setInterval(() => {
         if (!settled && role === 'guest') {
-          _sendToHost({ type: 'hello', name: myName });
+          _sendToHost({ type: 'hello', name: myName }, 1);
         }
-      }, 1300);
+      }, 1200);
 
-      // 定期回報心跳給房主
+      // 每 2 秒回報心跳給房主；房主超過 14 秒無訊號即主動斷線返單人
       heartbeatTimer = setInterval(() => {
         if (role !== 'guest' || !room) return;
-        _sendToHost({ type: 'hb' });
-        if (Date.now() - hostLastSeen > 35000) {
+        _sendToHost({ type: 'hb' }, 0);
+        if (Date.now() - hostLastSeen > 14000) {
           callbacks.onDisconnect('與房主連線逾時，已返回單人模式。');
           leaveRoom(true);
         }
-      }, 4000);
+      }, 2000);
     });
   }
 
   function leaveRoom(silent = false) {
     if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
     if (helloRetryTimer) { clearInterval(helloRetryTimer); helloRetryTimer = null; }
-    if (client && client.connected && roomCode) {
-      if (role === 'host') {
-        _broadcast({ type: 'host_bye' });
-      } else if (role === 'guest') {
-        _sendToHost({ type: 'bye' });
-      }
-    }
-    if (client) {
-      try { client.end(true); } catch (_) {}
-      client = null;
-    }
+
+    const oldClient = client;
+    const oldRole = role;
+    const oldCode = roomCode;
+    const oldId = myId;
+
+    // 立即清理本地狀態讓介面零延遲切回單人
+    client = null;
     guestLastSeen.clear();
     role = null;
     myId = null;
     roomCode = null;
     room = null;
     remoteProxy = null;
+
+    // 關鍵修正：先以 QoS 1 送出 bye/host_bye 並待封包送達 Broker 後再關閉連線，避免 end(true) 吃掉離房通知！
+    if (oldClient) {
+      if (oldClient.connected && oldCode && (oldRole === 'host' || oldRole === 'guest')) {
+        const topics = getTopics(oldCode);
+        const topic = oldRole === 'host' ? topics.toAll : topics.toHost;
+        const payload = oldRole === 'host' ? { type: 'host_bye' } : { type: 'bye', from: oldId };
+        let closed = false;
+        const closeNow = (force) => {
+          if (closed) return;
+          closed = true;
+          try { oldClient.end(force); } catch (_) {}
+        };
+        try {
+          oldClient.publish(topic, JSON.stringify(payload), { qos: 1, retain: false }, () => closeNow(false));
+        } catch (_) {
+          closeNow(true);
+        }
+        setTimeout(() => closeNow(true), 350);
+      } else {
+        try { oldClient.end(true); } catch (_) {}
+      }
+    }
+
     if (!silent) callbacks.onRoomUpdate(null);
   }
 
-  // 關閉瀏覽器分頁時主動通知同房玩家
+  // 關閉瀏覽器分頁或手機切換/滑掉瀏覽器時，雙保險立即通知同房玩家 (支援 iOS Safari pagehide!)
+  function _sendUnloadBye() {
+    if (sentUnloadBye || !client || !client.connected || !roomCode) return;
+    sentUnloadBye = true;
+    try {
+      if (role === 'host') _broadcast({ type: 'host_bye' }, 1);
+      else if (role === 'guest') _sendToHost({ type: 'bye' }, 1);
+    } catch (_) {}
+  }
+
   if (typeof window !== 'undefined') {
-    window.addEventListener('beforeunload', () => {
-      if (client && client.connected && roomCode) {
-        if (role === 'host') _broadcast({ type: 'host_bye' });
-        else if (role === 'guest') _sendToHost({ type: 'bye' });
+    window.addEventListener('pagehide', _sendUnloadBye);
+    window.addEventListener('beforeunload', _sendUnloadBye);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && client && client.connected && room) {
+        if (role === 'guest') {
+          _sendToHost({ type: 'hb' }, 0);
+          _sendToHost({ type: 'sync_req' }, 1);
+        } else if (role === 'host') {
+          _broadcast({ type: 'hb', ts: Date.now(), seq: room.seq || 0, pCount: room.players.length }, 0);
+        }
       }
     });
   }
@@ -536,19 +702,30 @@ const HKMultiplayer = (() => {
         p.balance = 10000;
         p.ready = p.isHost;
         p.betCount = 0;
+        p.pickedHorses = [];
         let mNum = i + 1;
         while (used.has(mNum)) mNum++;
         used.add(mNum);
         p.mountNum = mNum;
       });
-      _broadcast({ type: 'meeting_sync', meeting, currentRaceIdx: 0 });
+      _broadcast({ type: 'meeting_sync', meeting, currentRaceIdx: 0 }, 1);
     }
     _syncRoomToAll();
     return true;
   }
 
-  function hostStartRace(raceIdx, race, raceSeed) {
+  function hostStartRace(raceIdx, race, raceSeed, hostPickedHorses = null) {
     if (role !== 'host' || !room) return null;
+    // 嚴格開賽守衛：必須全體房內玩家皆已按下「準備就緒」方可開賽！
+    if (getUnreadyPlayers().length > 0) return null;
+
+    if (Array.isArray(hostPickedHorses)) {
+      const hostP = room.players.find(p => p.id === myId);
+      if (hostP) {
+        hostP.pickedHorses = Array.from(new Set(hostPickedHorses.map(Number).filter(Boolean)));
+      }
+    }
+
     room.locked = true; // 第 1 場開跑後鎖定直至全日 8 場完賽！
     room.phase = 'racing';
     room.currentRaceIdx = raceIdx;
@@ -569,15 +746,22 @@ const HKMultiplayer = (() => {
       });
     }
 
+    const roomBettors = room.mode === 'betting'
+      ? room.players
+          .filter(p => Array.isArray(p.pickedHorses) && p.pickedHorses.length > 0)
+          .map(p => ({ id: p.id, name: p.name, horseNums: [...p.pickedHorses] }))
+      : [];
+
     _syncRoomToAll();
     _broadcast({
       type: 'race_start',
       raceIdx,
       mode: room.mode,
       raceSeed,
-      humanPlayers
-    });
-    return humanPlayers;
+      humanPlayers,
+      roomBettors
+    }, 1);
+    return { humanPlayers, roomBettors };
   }
 
   function hostBroadcastFrame(engine) {
@@ -587,22 +771,22 @@ const HKMultiplayer = (() => {
     if (engine.mode === 'betting') {
       if (now - lastBroadcastMs < 1200) return;
       lastBroadcastMs = now;
-      _broadcast({ type: 'race_clock', t: Math.round(engine.raceClockSec * 100) / 100 });
+      _broadcast({ type: 'race_clock', t: Math.round(engine.raceClockSec * 100) / 100 }, 0);
       return;
     }
     // 騎師實時對戰模式：每 55ms (~18Hz) 廣播精簡快照，客端配合 60fps 速度推算與本地轉向預測！
     if (now - lastBroadcastMs < 55 && engine.phase !== 'finished') return;
     lastBroadcastMs = now;
-    _broadcast({ type: 'race_frame', snap: engine.exportLiveSnapshot() });
+    _broadcast({ type: 'race_frame', snap: engine.exportLiveSnapshot() }, 0);
   }
 
   function hostBroadcastCommentary(msg, meta) {
     if (role !== 'host') return;
-    _broadcast({ type: 'race_commentary', msg, meta });
+    _broadcast({ type: 'race_commentary', msg, meta }, 0);
   }
 
   function hostSendFeedback(playerId, category, ev) {
-    _sendToPlayer(playerId, { type: 'race_feedback', category, ev });
+    _sendToPlayer(playerId, { type: 'race_feedback', category, ev }, 0);
   }
 
   function hostFinishRace(outcome) {
@@ -634,7 +818,7 @@ const HKMultiplayer = (() => {
     };
 
     _syncRoomToAll();
-    _broadcast({ type: 'race_finish', outcome: lightOutcome, room: _cleanRoomForWire(room) });
+    _broadcast({ type: 'race_finish', outcome: lightOutcome, room: _cleanRoomForWire(room) }, 1);
   }
 
   function hostAdvanceRace(nextIdx) {
@@ -646,7 +830,7 @@ const HKMultiplayer = (() => {
       room.phase = 'podium';
       const wireRoom = _cleanRoomForWire(room);
       _syncRoomToAll();
-      _broadcast({ type: 'day_podium', room: wireRoom });
+      _broadcast({ type: 'day_podium', room: wireRoom }, 1);
       callbacks.onDayPodium(room);
       return;
     }
@@ -658,6 +842,7 @@ const HKMultiplayer = (() => {
     room.players.forEach((p, idx) => {
       p.ready = p.isHost;
       p.betCount = 0;
+      p.pickedHorses = [];
       p.racePrizeDelta = 0;
       let m = nextRace && nextRace.tipsterPicks[idx] ? nextRace.tipsterPicks[idx] : (idx + 1);
       while (used.has(m)) m++;
@@ -666,7 +851,7 @@ const HKMultiplayer = (() => {
     });
     _syncRoomToAll();
     if (room._meetingRef) {
-      _broadcast({ type: 'meeting_sync', meeting: room._meetingRef, currentRaceIdx: nextIdx });
+      _broadcast({ type: 'meeting_sync', meeting: room._meetingRef, currentRaceIdx: nextIdx }, 1);
     }
   }
 
@@ -684,23 +869,42 @@ const HKMultiplayer = (() => {
       _syncRoomToAll();
       return true;
     } else if (role === 'guest') {
-      _sendToHost({ type: 'pick_mount', horseNum });
+      _sendToHost({ type: 'pick_mount', horseNum }, 1);
       return true;
     }
     return false;
   }
 
-  function setMyReady(ready, betCount = 0) {
+  function setMyReady(ready, betCount = 0, pickedHorses = null) {
     if (!room) return;
+    const cleanPicks = Array.isArray(pickedHorses)
+      ? Array.from(new Set(pickedHorses.map(Number).filter(Boolean)))
+      : null;
     if (role === 'host') {
       const me = room.players.find(p => p.id === myId);
       if (me) {
         me.ready = Boolean(ready);
         me.betCount = betCount;
+        if (cleanPicks !== null) me.pickedHorses = cleanPicks;
       }
       _syncRoomToAll();
     } else if (role === 'guest') {
-      _sendToHost({ type: 'set_ready', ready: Boolean(ready), betCount });
+      _sendToHost({ type: 'set_ready', ready: Boolean(ready), betCount, pickedHorses: cleanPicks }, 1);
+    }
+  }
+
+  function syncMyBetPicks(betCount = 0, pickedHorses = []) {
+    if (!room) return;
+    const cleanPicks = Array.from(new Set((pickedHorses || []).map(Number).filter(Boolean)));
+    if (role === 'host') {
+      const me = room.players.find(p => p.id === myId);
+      if (me) {
+        me.betCount = betCount;
+        me.pickedHorses = cleanPicks;
+      }
+      _syncRoomToAll();
+    } else if (role === 'guest') {
+      _sendToHost({ type: 'sync_picks', betCount, pickedHorses: cleanPicks }, 1);
     }
   }
 
@@ -717,7 +921,7 @@ const HKMultiplayer = (() => {
       }
       _syncRoomToAll();
     } else if (role === 'guest') {
-      _sendToHost({ type: 'report_bet_prize', raceNumber, prizeWon: delta, balance });
+      _sendToHost({ type: 'report_bet_prize', raceNumber, prizeWon: delta, balance }, 1);
     }
   }
 
@@ -959,6 +1163,8 @@ const HKMultiplayer = (() => {
     getRoom,
     getMyId,
     getRemoteProxy,
+    getUnreadyPlayers,
+    areAllPlayersReady,
     createRoom,
     joinRoom,
     leaveRoom,
@@ -971,6 +1177,7 @@ const HKMultiplayer = (() => {
     hostAdvanceRace,
     pickMount,
     setMyReady,
+    syncMyBetPicks,
     reportBetPrize,
     sendGuestInput,
     sendGuestAction,
