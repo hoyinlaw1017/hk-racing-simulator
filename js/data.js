@@ -3,7 +3,7 @@
 // ============================================================
 
 const HKData = (() => {
-  // 跑道與馬場設定
+  // 跑道與馬場設定 (對應香港賽馬會真實途程：含沙田 1000m 直路及 2400m 長途)
   const VENUES = [
     {
       id: 'st_turf',
@@ -11,10 +11,10 @@ const HKData = (() => {
       shortName: '沙田草地',
       surface: 'turf',
       isNight: false,
-      distances: [1000, 1200, 1400, 1600, 2000],
+      distances: [1000, 1200, 1400, 1600, 1800, 2000, 2400],
       straightLength: 430,
       turnTightness: 0.3,
-      desc: '寬闊草地跑道，最後直路長達430米，有利後上馬發揮衝刺力。'
+      desc: '寬闊草地跑道，1000米為經典直路賽，最後直路長達430米，有利後上馬發揮衝刺力。'
     },
     {
       id: 'hv_turf',
@@ -22,7 +22,7 @@ const HKData = (() => {
       shortName: '跑馬地草地',
       surface: 'turf',
       isNight: true,
-      distances: [1000, 1200, 1650, 1800],
+      distances: [1000, 1200, 1650, 1800, 2200],
       straightLength: 312,
       turnTightness: 0.75,
       desc: '經典谷草夜賽，彎位較急且直路較短（312米），內檔及前領馬具優勢。'
@@ -37,6 +37,78 @@ const HKData = (() => {
       straightLength: 380,
       turnTightness: 0.45,
       desc: '全天候泥地賽道，踢泥效應明顯，前領及均速型賽駒表現較穩健。'
+    }
+  ];
+
+  // 真實香港賽馬會（HKJC）官方賽馬日範本 — 賽事名稱與真實途程、班次、獎金嚴格對應！
+  const MEETING_TEMPLATES = [
+    {
+      id: 'hkir',
+      name: '浪琴香港國際賽事日',
+      venueLabel: '沙田日賽',
+      isNight: false,
+      desc: '年度世界草地王者決戰！同日上演四大國際一級賽：香港瓶 (2400m)、香港短途錦標 (1200m)、香港一哩錦標 (1600m) 及香港盃 (2000m)。',
+      races: [
+        { postTime: '12:25', venueId: 'st_turf', distance: 1000, cls: '第四班',     tag: 'C4', minRating: 40,  maxRating: 60,  prize: 1170000,  name: '六福珠寶直路讓賽' },
+        { postTime: '13:00', venueId: 'st_dirt', distance: 1200, cls: '第三班',     tag: 'C3', minRating: 60,  maxRating: 80,  prize: 1860000,  name: '全天候短途讓賽' },
+        { postTime: '13:35', venueId: 'st_turf', distance: 1400, cls: '第三班',     tag: 'C3', minRating: 60,  maxRating: 80,  prize: 1860000,  name: '香港國際賽事讓賽' },
+        { postTime: '14:10', venueId: 'st_turf', distance: 2400, cls: '國際一級賽', tag: 'G1', minRating: 108, maxRating: 132, prize: 24000000, name: '浪琴香港瓶' },
+        { postTime: '14:50', venueId: 'st_turf', distance: 1200, cls: '國際一級賽', tag: 'G1', minRating: 108, maxRating: 132, prize: 26000000, name: '浪琴香港短途錦標' },
+        { postTime: '15:30', venueId: 'st_turf', distance: 1400, cls: '第二班',     tag: 'C2', minRating: 78,  maxRating: 98,  prize: 2840000,  name: '獅子山讓賽' },
+        { postTime: '16:05', venueId: 'st_turf', distance: 1600, cls: '國際一級賽', tag: 'G1', minRating: 110, maxRating: 134, prize: 36000000, name: '浪琴香港一哩錦標' },
+        { postTime: '16:40', venueId: 'st_turf', distance: 2000, cls: '國際一級賽', tag: 'G1', minRating: 112, maxRating: 135, prize: 40000000, name: '浪琴香港盃' }
+      ]
+    },
+    {
+      id: 'champions',
+      name: '富衛保險冠軍賽馬日',
+      venueLabel: '沙田日賽',
+      isNight: false,
+      desc: '春季三大國際一級賽盛事：主席短途獎 (1200m)、冠軍一哩賽 (1600m) 及女皇盃 (2000m)，配搭沙田 1000m 直路及泥地大戰。',
+      races: [
+        { postTime: '12:45', venueId: 'st_turf', distance: 1000, cls: '第四班',     tag: 'C4', minRating: 40,  maxRating: 60,  prize: 1170000,  name: '大埔直路讓賽' },
+        { postTime: '13:15', venueId: 'st_turf', distance: 1400, cls: '第四班',     tag: 'C4', minRating: 40,  maxRating: 60,  prize: 1170000,  name: '吐露港讓賽' },
+        { postTime: '13:50', venueId: 'st_dirt', distance: 1650, cls: '第三班',     tag: 'C3', minRating: 60,  maxRating: 80,  prize: 2050000,  name: '火炭泥地讓賽' },
+        { postTime: '14:25', venueId: 'st_turf', distance: 1200, cls: '國際一級賽', tag: 'G1', minRating: 108, maxRating: 132, prize: 22000000, name: '主席短途獎' },
+        { postTime: '15:00', venueId: 'st_turf', distance: 1800, cls: '第二班',     tag: 'C2', minRating: 78,  maxRating: 98,  prize: 3120000,  name: '城門河讓賽' },
+        { postTime: '15:35', venueId: 'st_turf', distance: 1600, cls: '國際一級賽', tag: 'G1', minRating: 110, maxRating: 134, prize: 22000000, name: '富衛保險冠軍一哩賽' },
+        { postTime: '16:15', venueId: 'st_turf', distance: 2000, cls: '國際一級賽', tag: 'G1', minRating: 110, maxRating: 134, prize: 28000000, name: '富衛保險女皇盃' },
+        { postTime: '16:50', venueId: 'st_turf', distance: 1400, cls: '第一班',     tag: 'C1', minRating: 88,  maxRating: 112, prize: 3720000,  name: '冠軍賽馬日盃' }
+      ]
+    },
+    {
+      id: 'derby',
+      name: '經典打吡及三冠大賽日',
+      venueLabel: '沙田日賽',
+      isNight: false,
+      desc: '雲集香港經典大賽：洋紫荊短途錦標 (1000m直路)、百週年紀念短途盃 (1200m)、女皇銀禧紀念盃 (1400m)、董事盃 (1600m)、香港打吡大賽 (2000m) 及遮打盃 (2400m)！',
+      races: [
+        { postTime: '13:00', venueId: 'st_turf', distance: 1000, cls: '國際三級賽', tag: 'G3', minRating: 92,  maxRating: 118, prize: 4200000,  name: '洋紫荊短途錦標' },
+        { postTime: '13:30', venueId: 'st_dirt', distance: 1200, cls: '第四班',     tag: 'C4', minRating: 40,  maxRating: 60,  prize: 1170000,  name: '馬鞍山泥地讓賽' },
+        { postTime: '14:05', venueId: 'st_turf', distance: 1200, cls: '國際一級賽', tag: 'G1', minRating: 106, maxRating: 130, prize: 13000000, name: '百週年紀念短途盃' },
+        { postTime: '14:40', venueId: 'st_turf', distance: 1400, cls: '國際一級賽', tag: 'G1', minRating: 106, maxRating: 130, prize: 13000000, name: '女皇銀禧紀念盃' },
+        { postTime: '15:15', venueId: 'st_turf', distance: 1600, cls: '國際一級賽', tag: 'G1', minRating: 108, maxRating: 132, prize: 13000000, name: '董事盃' },
+        { postTime: '15:50', venueId: 'st_turf', distance: 1800, cls: '第三班',     tag: 'C3', minRating: 60,  maxRating: 80,  prize: 2050000,  name: '沙田銀瓶讓賽' },
+        { postTime: '16:25', venueId: 'st_turf', distance: 2000, cls: '四歲經典賽', tag: 'L',  minRating: 88,  maxRating: 115, prize: 26000000, name: '寶馬香港打吡大賽' },
+        { postTime: '17:05', venueId: 'st_turf', distance: 2400, cls: '國際一級賽', tag: 'G1', minRating: 106, maxRating: 130, prize: 13000000, name: '渣打冠軍暨遮打盃' }
+      ]
+    },
+    {
+      id: 'happyvalley',
+      name: '跑馬地夜賽・一月盃賽馬日',
+      venueLabel: '跑馬地夜賽',
+      isNight: true,
+      desc: '璀璨銅鑼灣谷草夜賽！8 場全數於跑馬地舉行，涵蓋 1000m、1200m、1650m 及焦點國際三級賽一月盃 (1800m)。',
+      races: [
+        { postTime: '19:15', venueId: 'hv_turf', distance: 1000, cls: '第四班',     tag: 'C4', minRating: 40,  maxRating: 60,  prize: 1170000,  name: '銅鑼灣讓賽' },
+        { postTime: '19:45', venueId: 'hv_turf', distance: 1200, cls: '第四班',     tag: 'C4', minRating: 40,  maxRating: 60,  prize: 1170000,  name: '灣仔讓賽' },
+        { postTime: '20:15', venueId: 'hv_turf', distance: 1650, cls: '第三班',     tag: 'C3', minRating: 60,  maxRating: 80,  prize: 2050000,  name: '跑馬地銀瓶' },
+        { postTime: '20:45', venueId: 'hv_turf', distance: 1000, cls: '第三班',     tag: 'C3', minRating: 60,  maxRating: 80,  prize: 1860000,  name: '中環短途讓賽' },
+        { postTime: '21:15', venueId: 'hv_turf', distance: 1200, cls: '第一班',     tag: 'C1', minRating: 85,  maxRating: 110, prize: 3720000,  name: '跑馬地短途錦標' },
+        { postTime: '21:45', venueId: 'hv_turf', distance: 1650, cls: '第二班',     tag: 'C2', minRating: 75,  maxRating: 95,  prize: 3120000,  name: '跑馬地百萬挑戰盃' },
+        { postTime: '22:15', venueId: 'hv_turf', distance: 1800, cls: '國際三級賽', tag: 'G3', minRating: 90,  maxRating: 116, prize: 4200000,  name: '一月盃' },
+        { postTime: '22:50', venueId: 'hv_turf', distance: 1200, cls: '第二班',     tag: 'C2', minRating: 75,  maxRating: 95,  prize: 2840000,  name: '維多利亞讓賽' }
+      ]
     }
   ];
 
@@ -221,18 +293,23 @@ const HKData = (() => {
     `;
   }
 
-  // 生成單場完整賽事與馬匹排位表
-  function generateRace(raceNumber = 1, preferredVenueId = null) {
-    const venue = preferredVenueId
-      ? VENUES.find(v => v.id === preferredVenueId) || pick(VENUES)
+  // 生成單場完整賽事與馬匹排位表 (支援傳入 HKJC 官方賽程規格 spec)
+  function generateRace(raceNumber = 1, preferredVenueId = null, spec = null, sharedGoings = null) {
+    const venueId = spec ? spec.venueId : preferredVenueId;
+    const venue = venueId
+      ? VENUES.find(v => v.id === venueId) || pick(VENUES)
       : pick(VENUES);
-    const going = pick(GOINGS[venue.surface]);
-    const distance = pick(venue.distances);
-    const raceClassObj = pick(RACE_CLASSES);
-    const raceName = pick(raceClassObj.names);
+    const going = (sharedGoings && sharedGoings[venue.surface])
+      ? sharedGoings[venue.surface]
+      : pick(GOINGS[venue.surface]);
+    const distance = spec ? spec.distance : pick(venue.distances);
+    const raceClassObj = spec
+      ? { cls: spec.cls, tag: spec.tag, minRating: spec.minRating, maxRating: spec.maxRating, prize: spec.prize }
+      : pick(RACE_CLASSES);
+    const raceName = spec ? spec.name : pick(raceClassObj.names);
 
-    // 參賽馬匹數量：8 至 12 匹
-    const numHorses = venue.id === 'hv_turf' ? randInt(8, 10) : randInt(9, 12);
+    // 參賽馬匹數量：跑馬地 8-10 匹，沙田 10-12 匹
+    const numHorses = venue.id === 'hv_turf' ? randInt(8, 10) : randInt(10, 12);
     const names = shuffle(HORSE_NAMES).slice(0, numHorses);
     const jockeys = shuffle(JOCKEYS).slice(0, numHorses);
     const draws = shuffle(Array.from({ length: numHorses }, (_, i) => i + 1));
@@ -368,9 +445,30 @@ const HKData = (() => {
       distance,
       horses,
       tipsterPicks,
-      postTime: formatPostTime(raceNumber, venue.isNight),
+      postTime: (spec && spec.postTime) ? spec.postTime : formatPostTime(raceNumber, venue.isNight),
       status: 'open', // open | racing | finished
       results: null
+    };
+  }
+
+  // 生成完整本日 HKJC 賽馬日（共 8 場，全場同日草地/泥地場地狀況一致）
+  function generateRaceMeeting(templateId = 'hkir', meetingNumber = 1) {
+    const tpl = MEETING_TEMPLATES.find(t => t.id === templateId) || MEETING_TEMPLATES[0];
+    // 當天草地與泥地各有統一場地掛牌 (貼近真實馬會同日掛牌習慣)
+    const sharedGoings = {
+      turf: pick(GOINGS.turf),
+      dirt: pick(GOINGS.dirt)
+    };
+    const races = tpl.races.map((spec, idx) => generateRace(idx + 1, spec.venueId, spec, sharedGoings));
+    return {
+      meetingNumber,
+      templateId: tpl.id,
+      name: tpl.name,
+      venueLabel: tpl.venueLabel,
+      isNight: tpl.isNight,
+      desc: tpl.desc,
+      sharedGoings,
+      races
     };
   }
 
@@ -440,12 +538,14 @@ const HKData = (() => {
 
   return {
     VENUES,
+    MEETING_TEMPLATES,
     GOINGS,
     RACE_CLASSES,
     JOCKEYS,
     RUNNING_STYLES,
     COMMENTARY,
     generateRace,
+    generateRaceMeeting,
     tickOdds,
     renderSilkSVG,
     formatOddsStr,
