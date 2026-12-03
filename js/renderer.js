@@ -25,11 +25,15 @@ const HKRaceRenderer = (() => {
     }
 
     setViewMode(mode) {
-      if (mode === 'fpv' || mode === 'chase' || mode === 'side') {
-        this.viewMode = mode;
-      } else {
-        this.viewMode = 'side';
+      const next = (mode === 'fpv' || mode === 'chase' || mode === 'side') ? mode : 'side';
+      if (next !== this.viewMode) {
+        this.viewMode = next;
+        this._snapCamera = true;
       }
+    }
+
+    snapCamera() {
+      this._snapCamera = true;
     }
 
     getViewMode() {
@@ -73,6 +77,7 @@ const HKRaceRenderer = (() => {
 
     render(engine) {
       if (!this.width || !this.height) this.resize();
+      if (!this.width || !this.height) return;
       if (this.viewMode === 'fpv' && engine.mode === 'jockey' && !engine.isReplay) {
         this._renderFirstPerson(engine);
         return;
@@ -87,19 +92,27 @@ const HKRaceRenderer = (() => {
       const race = engine.race;
       const venue = race.venue;
 
-      // 更新鏡頭位置 (平滑追蹤玩家座騎 / 選定關注馬 / 領先集團)
+      // 更新鏡頭位置 (重播模式優先跟隨選定焦點馬；實戰騎師模式跟隨玩家座騎)
       let focusRunner = null;
-      if (engine.mode === 'jockey') {
+      if (engine.isReplay) {
+        if (engine.cameraTargetNum) {
+          focusRunner = engine.runners.find(r => r.horse.number === engine.cameraTargetNum);
+        }
+      } else if (engine.mode === 'jockey' && typeof engine.getPlayerRunner === 'function') {
         focusRunner = engine.getPlayerRunner();
       } else if (engine.cameraTargetNum) {
         focusRunner = engine.runners.find(r => r.horse.number === engine.cameraTargetNum);
       }
       if (!focusRunner) focusRunner = engine.getLeader();
+      if (!focusRunner) return;
 
-      const focusScreenRatio = engine.mode === 'jockey' ? 0.38 : 0.62;
+      const focusScreenRatio = (engine.mode === 'jockey' && !engine.isReplay) ? 0.38 : 0.56;
       const targetCamX = Math.max(-14, focusRunner.x - (W * focusScreenRatio) / PIXELS_PER_METER);
       if (engine.phase === 'countdown') {
         this.cameraX = -10;
+      } else if (this._snapCamera || !Number.isFinite(this.cameraX)) {
+        this.cameraX = targetCamX;
+        this._snapCamera = false;
       } else {
         this.cameraX += (targetCamX - this.cameraX) * 0.14;
       }
