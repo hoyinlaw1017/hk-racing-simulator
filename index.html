@@ -328,21 +328,34 @@
             </div>
           </div>
 
-          <!-- 滑鼠 / 觸控 / 鍵盤可視化操控面板 -->
-          <div class="jockey-pad">
-            <div class="pad-dpad">
-              <button class="pad-btn" id="pad-top" title="推騎 / 內欄 (↑ / W)">▲ 推騎</button>
-              <div class="pad-mid-row">
-                <button class="pad-btn" id="pad-left" title="內欄 / 留力 (← / A)">◀ 內欄</button>
-                <button class="pad-btn" id="pad-right" title="外疊 / 推騎 (→ / D)">外疊 ▶</button>
-              </div>
-              <button class="pad-btn" id="pad-bottom" title="留力 / 外疊 (↓ / S)">▼ 留力</button>
+          <!-- 人性化雙拇指操控區：三段一鍵步速 + 左手滑動移欄 + 右手節奏發光打鞭 -->
+          <div class="jockey-pad-v2">
+            <!-- 一鍵切換步速檔位 (毋須長按！解放左手專心轉線) -->
+            <div class="pace-selector" role="group" aria-label="步速檔位">
+              <button type="button" class="pace-btn" id="pace-hold" data-pace="hold">🧘 收韁留力</button>
+              <button type="button" class="pace-btn active" id="pace-cruise" data-pace="cruise">🐎 自然順跑</button>
+              <button type="button" class="pace-btn" id="pace-urge" data-pace="urge">🔥 全力推騎</button>
             </div>
-            <button class="pad-action-btn" id="pad-whip">
-              <span class="pad-action-icon">⚡</span>
-              <span class="pad-action-text" id="pad-whip-label">出閘 / 打鞭</span>
-              <span class="pad-action-key">[SPACE]</span>
-            </button>
+
+            <!-- 左手移欄滑動雙鍵 + 右手超大打鞭鍵 -->
+            <div class="thumb-action-row">
+              <div class="steer-rocker" id="steer-rocker">
+                <button type="button" class="steer-btn" id="pad-inner" title="貼近內欄慳位 (← / A)">
+                  <span class="steer-arrow">◀</span>
+                  <span class="steer-lbl" id="lbl-pad-inner">向內欄</span>
+                </button>
+                <button type="button" class="steer-btn" id="pad-outer" title="移出外疊望空 (→ / D)">
+                  <span class="steer-arrow">▶</span>
+                  <span class="steer-lbl" id="lbl-pad-outer">向外疊</span>
+                </button>
+              </div>
+
+              <button type="button" class="pad-action-btn" id="pad-whip">
+                <span class="pad-action-icon">⚡</span>
+                <span class="pad-action-text" id="pad-whip-label">出閘 / 打鞭</span>
+                <span class="pad-action-sub" id="pad-whip-hint">亮金光即按！</span>
+              </button>
+            </div>
           </div>
         </div>
 
