@@ -6,11 +6,27 @@ const HKRaceEngine = (() => {
   const NUM_LANES = 7; // 0 = 最內欄 (慳位), 6 = 最外疊
   const TIME_SCALE = 2.45; // 模擬倍速 (讓 1200m 約 29 秒完成，節奏緊湊刺激)
   const HORSE_LENGTH_M = 2.45; // 1 個馬位約 2.45 米
+  const FIXED_DT = 1 / 60; // 固定 60Hz 物理步長，確保多裝置以相同種子運算 100% 結果完全一致！
+
+  // 高品質 32-bit 確定性偽隨機數生成器 (Mulberry32)
+  function createSeededRng(seed) {
+    let a = (seed >>> 0) || 1337;
+    return function () {
+      a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
 
   class RaceEngine {
     constructor(race, options = {}) {
       this.race = race;
       this.mode = options.mode || 'betting'; // 'jockey' | 'betting'
+      this.seed = typeof options.seed === 'number' ? (options.seed >>> 0) : Math.floor(Math.random() * 0x7fffffff);
+      this._rng = createSeededRng(this.seed);
+      this._stepAccum = 0;
+      this._clockSyncMult = 1.0; // 聯機確定性同步微調倍速 (0.92 ~ 1.08)
       this.localPlayerId = options.localPlayerId || 'local';
       this.playerHorseNum = options.playerHorseNum || null;
       this.betHorseNums = new Set(options.betHorseNums || []);
@@ -100,6 +116,28 @@ const HKRaceEngine = (() => {
       this._initRunners();
     }
 
+    _rand(min, max) {
+      return this._rng() * (max - min) + min;
+    }
+
+    // 供聯機客端依房主時間軸作極微細速度對齊，全程流暢無跳格
+    syncRemoteClock(hostRaceClockSec) {
+      if (this.phase === 'countdown' || this.phase === 'finished') return;
+      const diff = hostRaceClockSec - this.raceClockSec;
+      if (diff > 2.0) {
+        // 若客端分頁曾休眠落後超過 2 秒，快速補算固定步長追上進度
+        let guard = 180;
+        while (this.raceClockSec < hostRaceClockSec - 0.15 && this.phase !== 'finished' && guard-- > 0) {
+          this._stepFixed(FIXED_DT);
+        }
+        this._clockSyncMult = 1.0;
+      } else if (Math.abs(diff) > 0.2) {
+        this._clockSyncMult = Math.max(0.92, Math.min(1.08, 1 + diff * 0.12));
+      } else {
+        this._clockSyncMult = 1.0;
+      }
+    }
+
     _emitCommentary(msg, meta = {}) {
       if (this.replayEvents) {
         this.replayEvents.push({ t: this.raceClockSec, msg });
@@ -155,8 +193,8 @@ const HKRaceEngine = (() => {
         const maxStamina = (88 + (horse.stats.stamina - 60) * 0.95) * going.staminaMod;
         // 加速度與爆發力
         const accelPower = 0.85 + (horse.stats.accel - 60) * 0.014;
-        // 狀態微幅隨機性 (讓賽果保有真實懸念)
-        const raceDayForm = HKData.rand(0.982, 1.022);
+        // 狀態微幅隨機性 (使用確定性種子 RNG，確保各裝置結果完全一致)
+        const raceDayForm = this._rand(0.982, 1.022);
 
         return {
           horse,
@@ -172,7 +210,7 @@ const HKRaceEngine = (() => {
           stamina: maxStamina,
           maxStamina,
           accelPower,
-          stridePhase: Math.random() * Math.PI * 2,
+          stridePhase: this._rng() * Math.PI * 2,
           whipBoostTimer: 0,
           whipAnimTimer: 0,
           whipPower: 0,
@@ -182,14 +220,14 @@ const HKRaceEngine = (() => {
           finished: false,
           finishTime: null,
           rank: horse.draw,
-          // AI 決策計時器
-          aiLaneTimer: HKData.rand(0.6, 1.6),
-          aiWhipTimer: HKData.rand(1.0, 2.5),
+          // AI 決策計時器 (使用確定性種子 RNG)
+          aiLaneTimer: this._rand(0.6, 1.6),
+          aiWhipTimer: this._rand(1.0, 2.5),
           aiTargetEffort: horse.style.earlyTarget,
           // 決定這匹馬在直路何時發力 (尚餘距離)
-          aiKickDist: horse.style.id === 'closer' ? HKData.rand(360, 460)
-                    : horse.style.id === 'midfield' ? HKData.rand(330, 420)
-                    : HKData.rand(260, 350)
+          aiKickDist: horse.style.id === 'closer' ? this._rand(360, 460)
+                    : horse.style.id === 'midfield' ? this._rand(330, 420)
+                    : this._rand(260, 350)
         };
       });
     }
@@ -352,9 +390,19 @@ const HKRaceEngine = (() => {
       this.cameraTargetNum = horseNum;
     }
 
-    // 主更新循環 (每幀呼叫，dtReal 為真實幀時間秒數)
+    // 主更新循環 (採用 60Hz 固定物理步長累加器，令 60Hz/120Hz 手機與電腦算出的賽果 100% 精準一致！)
     update(dtReal) {
-      const clampedDt = Math.min(0.05, dtReal);
+      const clampedDt = Math.min(0.08, Math.max(0, dtReal)) * this._clockSyncMult;
+      this._stepAccum += clampedDt;
+      let steps = 0;
+      while (this._stepAccum >= FIXED_DT && steps < 6) {
+        this._stepFixed(FIXED_DT);
+        this._stepAccum -= FIXED_DT;
+        steps++;
+      }
+    }
+
+    _stepFixed(clampedDt) {
       this.elapsedReal += clampedDt;
 
       // 更新節奏打鞭條及所有聯機騎師冷卻時間
@@ -620,7 +668,7 @@ const HKRaceEngine = (() => {
         if (hCtrl) {
           r.speed = hCtrl.gateQuality === 'early' ? 6.2 : 7.6;
         } else {
-          const gateBurst = 7.4 + (r.horse.stats.gate - 60) * 0.085 + HKData.rand(-0.8, 1.1);
+          const gateBurst = 7.4 + (r.horse.stats.gate - 60) * 0.085 + this._rand(-0.8, 1.1);
           r.speed = Math.max(6.5, gateBurst);
         }
       }
@@ -680,7 +728,7 @@ const HKRaceEngine = (() => {
         // AI 直路打鞭
         r.aiWhipTimer -= dt;
         if (r.aiWhipTimer <= 0 && stamPct > 0.22 && remaining < straightLen) {
-          r.aiWhipTimer = HKData.rand(1.3, 2.5);
+          r.aiWhipTimer = this._rand(1.3, 2.5);
           r.whipAnimTimer = 0.35;
           r.whipBoostTimer = 0.75;
           r.whipPower = 1.04 + (r.horse.jockey.whipSkill - 80) * 0.0025;
@@ -691,26 +739,26 @@ const HKRaceEngine = (() => {
       // 2. 聰明選線 (慳位 vs 望空)
       r.aiLaneTimer -= dt;
       if (r.aiLaneTimer <= 0 || traffic.boxed) {
-        r.aiLaneTimer = HKData.rand(0.7, 1.5);
+        r.aiLaneTimer = this._rand(0.7, 1.5);
         if (traffic.boxed) {
           // 塞車時嘗試向外或向內找空位
           const canGoOut = r.lane < NUM_LANES - 1.3;
           const canGoIn = r.lane > 1.0;
           if (remaining < straightLen + 100 && canGoOut) {
-            r.targetLane = Math.min(NUM_LANES - 0.9, r.lane + HKData.rand(1.1, 1.8));
-          } else if (canGoIn && Math.random() < 0.45) {
-            r.targetLane = Math.max(0.3, r.lane - HKData.rand(1.0, 1.4));
+            r.targetLane = Math.min(NUM_LANES - 0.9, r.lane + this._rand(1.1, 1.8));
+          } else if (canGoIn && this._rng() < 0.45) {
+            r.targetLane = Math.max(0.3, r.lane - this._rand(1.0, 1.4));
           } else if (canGoOut) {
-            r.targetLane = Math.min(NUM_LANES - 0.9, r.lane + HKData.rand(1.0, 1.6));
+            r.targetLane = Math.min(NUM_LANES - 0.9, r.lane + this._rand(1.0, 1.6));
           }
         } else if (remaining > straightLen) {
           // 直路前盡量向內欄慳位
-          const desiredInner = style.id === 'front' ? HKData.rand(0.25, 1.1) : HKData.rand(0.4, 2.8);
+          const desiredInner = style.id === 'front' ? this._rand(0.25, 1.1) : this._rand(0.4, 2.8);
           r.targetLane = desiredInner;
         } else if (remaining <= straightLen && (style.id === 'closer' || style.id === 'midfield')) {
           // 後上馬入直路傾向移出中檔/外疊望空
           if (r.lane < 1.8) {
-            r.targetLane = HKData.rand(2.5, 4.8);
+            r.targetLane = this._rand(2.5, 4.8);
           }
         }
       }

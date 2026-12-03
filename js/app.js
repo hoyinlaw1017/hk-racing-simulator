@@ -83,7 +83,8 @@
     mpBalance: 10000,
     mpCreateMode: 'betting',
     mpPodiumMode: 'betting',
-    mpMyReady: false
+    mpMyReady: false,
+    raceResultsShown: false
   };
 
   // DOM 參考
@@ -1100,10 +1101,12 @@
       refundAllTickets(false);
     }
 
-    // 若為聯機房主：鎖定第 1 場開始後的模式與賽馬日設定，並廣播同步給所有成員！
+    // 若為聯機房主：產生確定性隨機種子 raceSeed，鎖定第 1 場開始後的設定並同步給所有成員！
+    state.raceResultsShown = false;
+    const raceSeed = Math.floor(Math.random() * 0x7fffffff);
     let mpHumanPlayers = null;
     if (isMpHost()) {
-      mpHumanPlayers = HKMultiplayer.hostStartRace(state.currentRaceIdx, curRace);
+      mpHumanPlayers = HKMultiplayer.hostStartRace(state.currentRaceIdx, curRace, raceSeed);
       const myHp = mpHumanPlayers && mpHumanPlayers.find(hp => hp.id === HKMultiplayer.getMyId());
       if (myHp) state.jockeyMountNum = myHp.horseNum;
       updateTopbar();
@@ -1128,13 +1131,15 @@
 
     state.engine = new HKRaceEngine.RaceEngine(state.race, {
       mode: state.mode,
+      seed: raceSeed,
       localPlayerId: isMpHost() ? HKMultiplayer.getMyId() : 'local',
       playerHorseNum: state.mode === 'jockey' ? state.jockeyMountNum : null,
       humanPlayers: mpHumanPlayers,
       betHorseNums: Array.from(betHorseNums),
       onCommentary: (msg, meta = {}) => {
         $('live-commentary').textContent = msg;
-        if (isMpHost()) HKMultiplayer.hostBroadcastCommentary(msg, meta);
+        // 下注模式客端已用同種子本地 60fps 運算及自動旁述，只需於騎師模式廣播評述
+        if (isMpHost() && state.mode === 'jockey') HKMultiplayer.hostBroadcastCommentary(msg, meta);
         if (typeof HKCommentary !== 'undefined' && HKCommentary.isEnabled()) {
           HKCommentary.speak(msg, {
             priority: meta.priority ?? 2,
@@ -1168,9 +1173,10 @@
     state.rafId = requestAnimationFrame(raceLoop);
   }
 
-  // 聯機客端啟動同步賽事直播 (接收房主 race_start)
+  // 聯機客端啟動同步賽事直播 (下注模式用同種子本地原生 60fps 運算，徹底零卡頓！)
   function startGuestRace(msg) {
     if (!state.meeting) return;
+    state.raceResultsShown = false;
     state.currentRaceIdx = msg.raceIdx;
     state.viewingRaceIdx = msg.raceIdx;
     state.race = state.meeting.races[msg.raceIdx] || msg.race;
@@ -1196,13 +1202,35 @@
     state.renderer.setViewMode(state.mode === 'jockey' ? state.jockeyViewMode : 'side');
     syncViewModeUI();
 
-    state.engine = HKMultiplayer.createRemoteProxy(
-      state.race,
-      state.mode,
-      myId,
-      msg.humanPlayers || [],
-      Array.from(betHorseNums)
-    );
+    if (state.mode === 'betting' && typeof msg.raceSeed === 'number') {
+      // ★ 關鍵突破：公眾下注模式直接使用房主傳來的 raceSeed 在本地原生 60fps 模擬完全一致的賽事！
+      state.engine = new HKRaceEngine.RaceEngine(state.race, {
+        mode: 'betting',
+        seed: msg.raceSeed,
+        betHorseNums: Array.from(betHorseNums),
+        onCommentary: (cMsg, meta = {}) => {
+          $('live-commentary').textContent = cMsg;
+          if (typeof HKCommentary !== 'undefined' && HKCommentary.isEnabled()) {
+            HKCommentary.speak(cMsg, {
+              priority: meta.priority ?? 2,
+              excitement: meta.excitement ?? 0.5
+            });
+          }
+        },
+        onFinish: (outcome) => {
+          setTimeout(() => showResultsScreen(outcome), 1300);
+        }
+      });
+    } else {
+      // 騎師實時對戰模式：使用 60fps 速度推算 + 0ms 本地轉向預測代理
+      state.engine = HKMultiplayer.createRemoteProxy(
+        state.race,
+        state.mode,
+        myId,
+        msg.humanPlayers || [],
+        Array.from(betHorseNums)
+      );
+    }
 
     _prepareLiveRaceUI(state.race, Array.from(betHorseNums));
 
@@ -1424,6 +1452,11 @@
   }
 
   function showResultsScreen(outcome) {
+    if (state.raceResultsShown) {
+      renderMpResultsCard();
+      return;
+    }
+    state.raceResultsShown = true;
     const race = state.race;
     race.status = 'finished';
     race.results = outcome.results;
@@ -1892,7 +1925,14 @@
       onRaceStart: (msg) => {
         startGuestRace(msg);
       },
+      onRaceClock: (hostClockSec) => {
+        if (state.engine && typeof state.engine.syncRemoteClock === 'function') {
+          state.engine.syncRemoteClock(hostClockSec);
+        }
+      },
       onRaceCommentary: (msg, meta) => {
+        // 下注模式已於本地確定性引擎即時旁述，免重複發聲
+        if (state.mode === 'betting') return;
         $('live-commentary').textContent = msg;
         if (typeof HKCommentary !== 'undefined' && HKCommentary.isEnabled()) {
           HKCommentary.speak(msg, {
@@ -1910,6 +1950,21 @@
         else HKSound.playClick();
       },
       onRaceFinish: (outcome) => {
+        if (state.raceResultsShown) {
+          renderMpResultsCard();
+          return;
+        }
+        // 下注模式若客端本地 60fps 引擎只差不到 1 秒就要衝線，讓它自然衝過終點線再顯示賽果！
+        if (state.mode === 'betting' && state.engine && state.engine.phase !== 'finished') {
+          setTimeout(() => {
+            if (!state.raceResultsShown) {
+              if (state.engine) state.engine.phase = 'finished';
+              HKSound.stopRaceAmbience();
+              showResultsScreen(outcome);
+            }
+          }, 1600);
+          return;
+        }
         if (state.engine) state.engine.phase = 'finished';
         HKSound.stopRaceAmbience();
         setTimeout(() => showResultsScreen(outcome), 1000);

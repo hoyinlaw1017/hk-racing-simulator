@@ -36,6 +36,7 @@ const HKMultiplayer = (() => {
     onMeetingSync: () => {},
     onRaceStart: () => {},
     onRaceFrame: () => {},
+    onRaceClock: () => {},
     onRaceCommentary: () => {},
     onRaceFeedback: () => {},
     onRaceFinish: () => {},
@@ -439,6 +440,8 @@ const HKMultiplayer = (() => {
         } else if (msg.type === 'race_frame') {
           if (remoteProxy) remoteProxy.applySnapshot(msg.snap);
           callbacks.onRaceFrame(msg.snap);
+        } else if (msg.type === 'race_clock') {
+          callbacks.onRaceClock(msg.t);
         } else if (msg.type === 'race_commentary') {
           if (remoteProxy) remoteProxy.recordCommentary(msg.msg);
           callbacks.onRaceCommentary(msg.msg, msg.meta);
@@ -544,11 +547,12 @@ const HKMultiplayer = (() => {
     return true;
   }
 
-  function hostStartRace(raceIdx, race) {
+  function hostStartRace(raceIdx, race, raceSeed) {
     if (role !== 'host' || !room) return null;
     room.locked = true; // 第 1 場開跑後鎖定直至全日 8 場完賽！
     room.phase = 'racing';
     room.currentRaceIdx = raceIdx;
+    lastBroadcastMs = 0;
 
     const humanPlayers = [];
     if (room.mode === 'jockey') {
@@ -570,6 +574,7 @@ const HKMultiplayer = (() => {
       type: 'race_start',
       raceIdx,
       mode: room.mode,
+      raceSeed,
       humanPlayers
     });
     return humanPlayers;
@@ -578,7 +583,15 @@ const HKMultiplayer = (() => {
   function hostBroadcastFrame(engine) {
     if (role !== 'host' || !room) return;
     const now = performance.now();
-    if (now - lastBroadcastMs < 62 && engine.phase !== 'finished') return; // ~16Hz 順暢兼省流
+    // 公眾下注模式：全員以同一組 raceSeed 本地 60fps 確定性運算，只需每 1.2 秒送出極輕量時鐘對齊，零延遲零卡頓！
+    if (engine.mode === 'betting') {
+      if (now - lastBroadcastMs < 1200) return;
+      lastBroadcastMs = now;
+      _broadcast({ type: 'race_clock', t: Math.round(engine.raceClockSec * 100) / 100 });
+      return;
+    }
+    // 騎師實時對戰模式：每 55ms (~18Hz) 廣播精簡快照，客端配合 60fps 速度推算與本地轉向預測！
+    if (now - lastBroadcastMs < 55 && engine.phase !== 'finished') return;
     lastBroadcastMs = now;
     _broadcast({ type: 'race_frame', snap: engine.exportLiveSnapshot() });
   }
@@ -849,11 +862,47 @@ const HKMultiplayer = (() => {
         this.rhythmValue = (Math.sin(this.rhythmPhase) + 1) * 0.5;
         if (this.whipCooldown > 0) this.whipCooldown = Math.max(0, this.whipCooldown - clamped);
 
-        const lerpAlpha = Math.min(1, clamped * 16);
+        // 倒數階段於本地平滑遞減，消除跳秒感
+        if (this.phase === 'countdown') {
+          this.countdownTimer = Math.max(0, this.countdownTimer - clamped);
+          return;
+        }
+
+        // 速度推算 (Dead-Reckoning)：封包到達空檔間以真實速度持續 60fps 推進馬匹，徹底根除走走停停卡頓！
+        const speedMult = this.phase === 'photo_slowmo' ? 0.35 : 1.0;
+        const simDt = clamped * 2.45 * speedMult; // 與 engine.js TIME_SCALE 同步
+        if (this.phase !== 'finished') {
+          this.raceClockSec += simDt;
+        }
+
+        const posBlend = Math.min(1, clamped * 8.5);
+        const laneBlend = Math.min(1, clamped * 9.5);
+        const myLaneBlend = Math.min(1, clamped * 4.5); // 自己座騎優先吃本地即時轉向預測
+
         for (const r of this.runners) {
-          r.x += (r.targetX - r.x) * lerpAlpha;
-          r.lane += (r.targetLane - r.lane) * lerpAlpha;
-          r.stridePhase += (r.targetStride - r.stridePhase) * lerpAlpha;
+          // 1. 連續速度積分 (本機位置與目標位置同步往前跑，絕不煞車卡頓!)
+          const stepX = r.speed * simDt * (r.finished ? 0.7 : 1.0);
+          r.x += stepX;
+          r.targetX += stepX;
+          r.stridePhase += r.speed * clamped * (r.finished ? 0.9 : 1.45);
+
+          // 2. 平滑校正與房主之間的細微網絡誤差
+          const dxErr = r.targetX - r.x;
+          if (Math.abs(dxErr) > 10) r.x = r.targetX;
+          else r.x += dxErr * posBlend;
+
+          // 3. 自己座騎採用 0ms 本地移欄預測，手機操控即時跟手！
+          if (r.isPlayer && !r.finished) {
+            if (this.input.up) r.lane = Math.max(0.15, r.lane - 2.65 * clamped);
+            if (this.input.down) r.lane = Math.min(6.15, r.lane + 2.65 * clamped);
+            r.lane += (r.targetLane - r.lane) * myLaneBlend;
+          } else {
+            r.lane += (r.targetLane - r.lane) * laneBlend;
+          }
+
+          if (r.whipBoostTimer > 0) r.whipBoostTimer = Math.max(0, r.whipBoostTimer - clamped);
+          if (r.whipAnimTimer > 0) r.whipAnimTimer = Math.max(0, r.whipAnimTimer - clamped);
+
           if (Math.random() < 0.25 * (r.speed / 16)) {
             this.particles.push({
               x: r.x - 1.2,
