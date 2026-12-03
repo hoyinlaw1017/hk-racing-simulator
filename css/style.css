@@ -290,6 +290,295 @@ button, select, input[type="range"] {
   50% { transform: scale(1.06); }
 }
 
+/* ==================== 本日賽程表與過關樣式 ==================== */
+.schedule-card {
+  margin-bottom: 14px;
+  border-color: var(--border-gold);
+}
+.schedule-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 14px;
+  background: linear-gradient(90deg, rgba(10, 79, 60, 0.55), rgba(14, 28, 40, 0.9));
+  border-bottom: 1px solid var(--border-subtle);
+}
+.schedule-title-wrap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.schedule-title-wrap h3 {
+  font-size: 0.96rem;
+  color: var(--hk-gold-bright);
+  font-weight: 800;
+}
+.schedule-day-tag {
+  background: var(--hk-gold);
+  color: #09131d;
+  font-size: 0.72rem;
+  font-weight: 900;
+  padding: 2px 8px;
+  border-radius: 5px;
+}
+.schedule-going-summary {
+  font-size: 0.76rem;
+  color: #a7f3d0;
+  background: rgba(0, 0, 0, 0.3);
+  padding: 2px 8px;
+  border-radius: 6px;
+}
+
+.schedule-strip {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(128px, 1fr));
+  gap: 8px;
+  padding: 10px 12px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.sched-item {
+  background: rgba(7, 17, 26, 0.72);
+  border: 1px solid var(--border-subtle);
+  border-radius: 9px;
+  padding: 8px 9px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  transition: all 0.15s;
+  text-align: left;
+  position: relative;
+}
+.sched-item:hover {
+  border-color: var(--hk-gold);
+  background: rgba(24, 48, 68, 0.7);
+}
+.sched-item.is-current {
+  border-color: var(--hk-green-bright);
+  background: linear-gradient(155deg, rgba(16, 185, 129, 0.2), rgba(7, 17, 26, 0.9));
+}
+.sched-item.is-viewing {
+  border-color: var(--hk-gold-bright);
+  box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.35);
+}
+.sched-item.is-finished {
+  opacity: 0.72;
+}
+.sched-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.sched-rnum {
+  font-weight: 900;
+  font-size: 0.8rem;
+  color: #fff;
+}
+.sched-time {
+  font-size: 0.7rem;
+  color: var(--text-sub);
+  font-family: monospace;
+}
+.sched-cls {
+  font-size: 0.65rem;
+  font-weight: 800;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, 0.2);
+  color: #e2e8f0;
+}
+.sched-cls.is-g1 {
+  background: linear-gradient(135deg, #f59e0b, #b45309);
+  color: #09131d;
+}
+.sched-cls.is-group {
+  background: rgba(168, 85, 247, 0.35);
+  color: #e9d5ff;
+}
+.sched-name {
+  font-size: 0.82rem;
+  font-weight: 800;
+  color: #f8fafc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sched-meta {
+  font-size: 0.71rem;
+  color: #93c5fd;
+  font-weight: 700;
+}
+.sched-status {
+  margin-top: 2px;
+  font-size: 0.68rem;
+  font-weight: 800;
+  color: var(--text-sub);
+}
+.sched-status.now { color: #4ade80; }
+.sched-status.done { color: #fbbf24; }
+.sched-allup-dot {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  background: #ef4444;
+  color: #fff;
+  font-size: 0.64rem;
+  font-weight: 900;
+  padding: 1px 5px;
+  border-radius: 999px;
+  border: 1px solid #fde047;
+}
+
+.schedule-table-wrap {
+  border-top: 1px solid var(--border-subtle);
+  overflow-x: auto;
+  background: rgba(7, 17, 26, 0.55);
+}
+.schedule-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+.schedule-table th {
+  text-align: left;
+  padding: 8px 10px;
+  font-size: 0.73rem;
+  color: var(--text-sub);
+  background: rgba(0, 0, 0, 0.35);
+  white-space: nowrap;
+}
+.schedule-table td {
+  padding: 7px 10px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.1);
+  white-space: nowrap;
+}
+.schedule-table tbody tr { cursor: pointer; }
+.schedule-table tbody tr:hover { background: rgba(56, 189, 248, 0.08); }
+.schedule-table tbody tr.is-viewing { background: rgba(251, 191, 36, 0.14); }
+
+.preview-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 9px 14px;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid var(--hk-gold-bright);
+  border-radius: 10px;
+  font-size: 0.84rem;
+  color: #fef3c7;
+  font-weight: 700;
+}
+.btn-sm { padding: 6px 12px; font-size: 0.8rem; }
+
+/* 過關投注組裝器 */
+.bet-tab.allup-tab {
+  background: linear-gradient(135deg, rgba(220, 38, 38, 0.28), rgba(245, 158, 11, 0.28));
+  border-color: rgba(251, 191, 36, 0.45);
+  color: #fde68a;
+}
+.bet-tab.allup-tab.active {
+  background: linear-gradient(135deg, #dc2626, #d97706);
+  color: #fff;
+  border-color: #fef08a;
+}
+
+.allup-builder {
+  background: rgba(7, 17, 26, 0.65);
+  border: 1px solid var(--border-gold);
+  border-radius: 10px;
+  padding: 10px;
+  margin-bottom: 12px;
+}
+.allup-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.78rem;
+  color: #cbd5e1;
+  margin-bottom: 6px;
+}
+.allup-formula-badge {
+  background: linear-gradient(135deg, #f59e0b, #dc2626);
+  color: #fff;
+  font-weight: 900;
+  font-size: 0.72rem;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+.allup-race-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.allup-rpill {
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-card-alt);
+  color: #cbd5e1;
+  border-radius: 6px;
+  padding: 5px 8px;
+  font-size: 0.74rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+.allup-rpill.active {
+  background: var(--hk-gold);
+  color: #09131d;
+  border-color: #fff;
+}
+.allup-rpill.has-leg {
+  border-color: #10b981;
+  color: #6ee7b7;
+}
+.allup-rpill.active.has-leg {
+  color: #09131d;
+}
+.allup-pool-toggle {
+  display: flex;
+  gap: 5px;
+}
+.allup-draft-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 8px;
+}
+.allup-leg-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.38);
+  border-radius: 7px;
+  padding: 5px 8px;
+  font-size: 0.78rem;
+}
+.allup-leg-chip {
+  display: inline-block;
+  font-size: 0.71rem;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 5px;
+  margin: 2px 4px 2px 0;
+  background: rgba(255, 255, 255, 0.08);
+}
+.allup-leg-chip.won { background: rgba(16, 185, 129, 0.25); color: #6ee7b7; }
+.allup-leg-chip.lost { background: rgba(239, 68, 68, 0.25); color: #fca5a5; text-decoration: line-through; }
+.allup-leg-chip.pending { background: rgba(251, 191, 36, 0.18); color: #fde68a; }
+
+.active-allup-section {
+  margin-top: 10px;
+}
+
 /* ==================== 賽事橫幅 ==================== */
 .race-banner {
   background: linear-gradient(135deg, rgba(10, 79, 60, 0.72) 0%, rgba(14, 28, 40, 0.94) 60%);
@@ -695,7 +984,7 @@ button, select, input[type="range"] {
 
 .bet-type-tabs {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   gap: 5px;
   margin-top: 14px;
 }
@@ -1961,13 +2250,18 @@ kbd {
   /* 投注終端機大按鈕化 (手指友善 >= 44px) */
   .side-panel > *:not(.card-header) { margin-left: 12px; margin-right: 12px; }
   .bet-type-tabs {
-    grid-template-columns: repeat(5, 1fr);
-    gap: 4px;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 5px;
   }
   .bet-tab {
-    padding: 9px 2px;
-    font-size: 0.74rem;
+    padding: 9px 4px;
+    font-size: 0.78rem;
     min-height: 40px;
+  }
+  .schedule-strip {
+    grid-template-columns: repeat(8, 122px);
+    padding: 8px 10px;
+    gap: 6px;
   }
   .horse-number-grid {
     grid-template-columns: repeat(4, 1fr);
