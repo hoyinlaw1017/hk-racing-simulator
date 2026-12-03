@@ -329,9 +329,12 @@ const HKRaceRenderer = (() => {
     }
 
     _drawReplayWatermark(ctx, W, subtitle, engine) {
+      const isNarrow = W < 520;
+      const bw = isNarrow ? 172 : 310;
+      const bh = isNarrow ? 36 : 44;
       ctx.save();
       ctx.fillStyle = 'rgba(10, 18, 28, 0.82)';
-      this._roundRect(ctx, 14, 12, 310, 44, 8);
+      this._roundRect(ctx, 10, 10, bw, bh, 8);
       ctx.fill();
       ctx.strokeStyle = 'rgba(239, 68, 68, 0.7)';
       ctx.lineWidth = 1.5;
@@ -341,17 +344,18 @@ const HKRaceRenderer = (() => {
       const blink = Math.floor(performance.now() / 450) % 2 === 0;
       ctx.fillStyle = blink ? '#ef4444' : '#991b1b';
       ctx.beginPath();
-      ctx.arc(28, 26, 5, 0, Math.PI * 2);
+      ctx.arc(22, isNarrow ? 22 : 24, 4.5, 0, Math.PI * 2);
       ctx.fill();
 
       ctx.fillStyle = '#fbbf24';
-      ctx.font = 'bold 11.5px sans-serif';
+      ctx.font = `bold ${isNarrow ? 10 : 11.5}px sans-serif`;
       ctx.textAlign = 'left';
-      ctx.fillText(`REPLAY 賽事重播  ${engine.replaySpeedLabel || '1x'}`, 40, 30);
+      ctx.fillText(`REPLAY ${engine.replaySpeedLabel || '1x'}`, 33, isNarrow ? 25 : 28);
 
       ctx.fillStyle = '#e2e8f0';
-      ctx.font = '10.5px sans-serif';
-      ctx.fillText(subtitle, 22, 47);
+      ctx.font = `${isNarrow ? 9 : 10.5}px sans-serif`;
+      const shortSub = isNarrow ? subtitle.slice(0, 18) : subtitle;
+      ctx.fillText(shortSub, 18, isNarrow ? 39 : 45);
       ctx.restore();
     }
 
@@ -392,10 +396,10 @@ const HKRaceRenderer = (() => {
       const bobX = Math.cos(phase) * (player.speed > 1 ? 2.5 * speedRatio : 0);
 
       const horizonY = H * 0.37 + bobY * 0.55;
-      const vpX = W * 0.5 + bobX + this.fpvCurve * 65;
-      const focal = W * 0.64;
-      const camHeight = 2.05;
-      const laneSpacingWorld = 1.95; // 每條跑道世界寬度(米)
+      const vpX = W * 0.5 + bobX + this.fpvCurve * (W < 520 ? 35 : 65);
+      const focal = W < 520 ? W * 0.78 : W * 0.64;
+      const camHeight = W < 520 ? 1.85 : 2.05;
+      const laneSpacingWorld = W < 520 ? 1.55 : 1.95; // 手機窄屏微調跑道視角寬度，更易同時看清內外欄！
       const camLane = player.lane;
       const camZ = player.x;
 
@@ -877,11 +881,16 @@ const HKRaceRenderer = (() => {
       const coat = player.horse.coat;
       const silk = player.horse.silk;
       const phase = player.stridePhase;
-      const cx = W * 0.5 + bobX * 1.4;
-      const neckY = H + 12 + bobY * 1.8;
+      const isNarrow = W < 520;
+      const fgScale = isNarrow ? 0.68 : 1.0;
+      const cx = W * 0.5 + bobX * (isNarrow ? 0.9 : 1.4);
+      const neckY = H + 12 + bobY * (isNarrow ? 1.1 : 1.8);
       const sprintPin = player.whipBoostTimer > 0 || engine.input.urge ? 0.32 : 0;
 
       ctx.save();
+      ctx.translate(cx, neckY);
+      ctx.scale(fgScale, fgScale);
+      ctx.translate(-cx, -neckY);
 
       // 1. 馬頸主體 (從畫面底部正中延伸向前)
       const neckGrad = ctx.createLinearGradient(cx - 55, neckY - 120, cx + 55, neckY);
@@ -1072,21 +1081,24 @@ const HKRaceRenderer = (() => {
         }
       }
 
-      // 5. 左上角：第一人稱視角徽章 + 內/外欄方向羅盤
+      // 5. 左上角：第一人稱視角徽章 + 內/外欄方向羅盤 (手機窄屏自動精簡避免與小地圖重疊)
+      const isNarrow = W < 520;
+      const badgeW = isNarrow ? 148 : 205;
+      const badgeH = isNarrow ? 34 : 42;
       ctx.fillStyle = 'rgba(10, 20, 30, 0.78)';
-      this._roundRect(ctx, 14, 12, 205, 42, 8);
+      this._roundRect(ctx, 10, 10, badgeW, badgeH, 8);
       ctx.fill();
       ctx.strokeStyle = 'rgba(251, 191, 36, 0.5)';
       ctx.lineWidth = 1;
       ctx.stroke();
       ctx.fillStyle = '#fbbf24';
-      ctx.font = 'bold 11px sans-serif';
+      ctx.font = `bold ${isNarrow ? 10 : 11}px sans-serif`;
       ctx.textAlign = 'left';
-      ctx.fillText('👁️ 騎師第一人稱視角 [按 V 切換]', 24, 28);
+      ctx.fillText(isNarrow ? '👁️ 第一人稱視角' : '👁️ 騎師第一人稱視角 [按 V 切換]', 18, isNarrow ? 23 : 26);
       ctx.fillStyle = '#cbd5e1';
-      ctx.font = '10px sans-serif';
-      const laneDesc = player.lane < 1.3 ? '貼近內欄 (慳位)' : player.lane > 4.6 ? '大外疊 (望空)' : `中檔第 ${Math.round(player.lane) + 1} 疊`;
-      ctx.fillText(`◀ 內欄 ｜ ${laneDesc} ｜ 外疊 ▶`, 24, 44);
+      ctx.font = `${isNarrow ? 9 : 10}px sans-serif`;
+      const laneDesc = player.lane < 1.3 ? '內欄慳位' : player.lane > 4.6 ? '大外疊望空' : `第 ${Math.round(player.lane) + 1} 疊`;
+      ctx.fillText(isNarrow ? `◀ 內 ｜ ${laneDesc} ｜ 外 ▶` : `◀ 內欄 ｜ ${laneDesc} ｜ 外疊 ▶`, 18, isNarrow ? 37 : 42);
 
       ctx.restore();
     }
@@ -1635,12 +1647,13 @@ const HKRaceRenderer = (() => {
       ctx.restore();
     }
 
-    // 迷你全程進度地圖 (右上角)
+    // 迷你全程進度地圖 (右上角，手機窄屏自動緊湊)
     _drawMiniMap(ctx, W, engine) {
-      const mapW = Math.min(260, W * 0.34);
-      const mapH = 38;
-      const mx = W - mapW - 14;
-      const my = 12;
+      const isNarrow = W < 520;
+      const mapW = isNarrow ? Math.min(155, W * 0.42) : Math.min(260, W * 0.34);
+      const mapH = isNarrow ? 34 : 38;
+      const mx = W - mapW - 10;
+      const my = 10;
       const dist = engine.race.distance;
 
       ctx.save();
@@ -2047,20 +2060,23 @@ const HKRaceRenderer = (() => {
     ctx.stroke();
     ctx.restore();
 
-    // 7. 頂部官方攝影印記資訊列
+    // 7. 頂部官方攝影印記資訊列 (手機窄屏精簡文字防止重疊)
+    const isNarrowPf = W < 520;
     ctx.fillStyle = '#fbbf24';
-    ctx.font = 'bold 11.5px monospace';
+    ctx.font = `bold ${isNarrowPf ? 9.5 : 11.5}px monospace`;
     ctx.textAlign = 'left';
     ctx.fillText(
-      `HKJC OFFICIAL PHOTO FINISH  |  ${race.venue.shortName} R${race.raceNumber} ${race.distance}M  |  WIN TIME ${results[0].timeStr}`,
-      12,
+      isNarrowPf
+        ? `PHOTO FINISH | R${race.raceNumber} ${race.distance}M | ${results[0].timeStr}`
+        : `HKJC OFFICIAL PHOTO FINISH  |  ${race.venue.shortName} R${race.raceNumber} ${race.distance}M  |  WIN TIME ${results[0].timeStr}`,
+      10,
       23
     );
     ctx.fillStyle = '#f87171';
-    ctx.font = 'bold 11px monospace';
+    ctx.font = `bold ${isNarrowPf ? 9.5 : 11}px monospace`;
     ctx.textAlign = 'right';
-    const marginInfo = results[1] ? `勝負距離：${results[1].marginStr}` : '';
-    ctx.fillText(`${zoom === 2 ? '[2x 鼻位放大] ' : ''}${marginInfo}`, W - 12, 23);
+    const marginInfo = results[1] ? `距離：${results[1].marginStr}` : '';
+    ctx.fillText(`${zoom === 2 ? '[2x] ' : ''}${marginInfo}`, W - 10, 23);
     ctx.textAlign = 'left';
   }
 
