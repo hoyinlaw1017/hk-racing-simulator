@@ -53,6 +53,7 @@
     inspectedHorseNum: 1,
     jockeyMountNum: 1,
     jockeyViewMode: 'fpv', // 'fpv' (騎師第一人稱視角) | 'side' (橫向電視視角)
+    paceMode: 'cruise',    // 'hold' (留力) | 'cruise' (順跑) | 'urge' (推騎) — 一鍵切換，毋須長按！
     // 下注模式暫存
     betType: 'WIN',
     betPicks: [],
@@ -172,35 +173,33 @@
         `;
     }
 
-    // 賽中 D-pad 按鈕文字同步
-    const topBtn = $('pad-top');
-    const botBtn = $('pad-bottom');
-    const leftBtn = $('pad-left');
-    const rightBtn = $('pad-right');
-    if (topBtn && botBtn && leftBtn && rightBtn) {
-      if (isFpv) {
-        topBtn.textContent = '▲ 推騎';
-        botBtn.textContent = '▼ 留力';
-        leftBtn.textContent = '◀ 內欄';
-        rightBtn.textContent = '外疊 ▶';
-      } else {
-        topBtn.textContent = '▲ 內欄';
-        botBtn.textContent = '▼ 外疊';
-        leftBtn.textContent = '◀ 留力';
-        rightBtn.textContent = '推騎 ▶';
-      }
+    // 賽中移欄雙鍵箭咀文字同步
+    const padIn = $('pad-inner');
+    const padOut = $('pad-outer');
+    if (padIn && padOut) {
+      padIn.querySelector('.steer-arrow').textContent = isFpv ? '◀' : '▲';
+      padOut.querySelector('.steer-arrow').textContent = isFpv ? '▶' : '▼';
     }
 
-    // 切換視角時清空殘留按鍵狀態避免卡住
+    // 切換視角時清空殘留移欄狀態，保留已選步速檔位
     if (state.engine) {
       state.engine.input.up = false;
       state.engine.input.down = false;
-      state.engine.input.hold = false;
-      state.engine.input.urge = false;
-      ['pad-top', 'pad-bottom', 'pad-left', 'pad-right'].forEach(id => {
-        const el = $(id);
-        if (el) el.classList.remove('active');
-      });
+      applyPaceMode(state.paceMode);
+      if (padIn) padIn.classList.remove('active');
+      if (padOut) padOut.classList.remove('active');
+    }
+  }
+
+  // 套用三段一鍵步速檔位 (留力 / 順跑 / 推騎)
+  function applyPaceMode(mode) {
+    state.paceMode = mode;
+    document.querySelectorAll('.pace-btn').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.pace === mode);
+    });
+    if (state.engine) {
+      state.engine.input.hold = (mode === 'hold');
+      state.engine.input.urge = (mode === 'urge');
     }
   }
 
@@ -340,6 +339,7 @@
               <span class="horse-name">${h.name}</span>
               <span class="style-pill" style="background:${h.style.color}">${h.style.name}</span>
             </div>
+            <span class="mobile-horse-meta">${h.draw}檔・${h.jockey.name}・${h.weight}磅</span>
             <span class="paddock-mini">${h.paddock.badge}</span>
           </div>
         </td>
@@ -354,6 +354,7 @@
         <td><span class="form-str">${h.recentForm.join('-')}</span></td>
         <td class="odds-cell">
           <span class="odds-box ${winCls}">${HKData.formatOddsStr(h.winOdds)}${trendIcon}</span>
+          <span class="mobile-place-sub">位 ${HKData.formatOddsStr(h.placeOdds)}</span>
         </td>
         <td class="odds-cell">
           <span class="odds-box place-box">${HKData.formatOddsStr(h.placeOdds)}</span>
@@ -638,6 +639,8 @@
       const mount = state.race.horses.find(h => h.number === state.jockeyMountNum);
       $('hud-mount-name').textContent = `${mount.number}號「${mount.name}」`;
       $('pad-whip-label').textContent = '準備出閘！';
+      $('pad-whip-hint').textContent = '開閘即按！';
+      applyPaceMode('cruise');
     } else {
       renderLiveBetsStrip();
       // 重置倍速按鈕
@@ -727,11 +730,26 @@
       $('hud-rhythm-cursor').style.left = `${(eng.rhythmValue * 100).toFixed(1)}%`;
       $('hud-whip-left').textContent = `鞭 ${eng.maxWhips - eng.whipsUsed}/${eng.maxWhips}`;
 
-      // 動作標籤與狀態膠囊
-      if (eng.phase === 'countdown' || eng.phase === 'gate_window') {
-        $('pad-whip-label').textContent = eng.phase === 'gate_window' ? '立即出閘！' : '準備出閘...';
+      // 動作標籤與打鞭黃金發光同步提示 (讓右手免分神盯細條，見金光即按！)
+      const whipBtn = $('pad-whip');
+      const whipHint = $('pad-whip-hint');
+      if (eng.phase === 'countdown') {
+        $('pad-whip-label').textContent = '準備出閘';
+        if (whipHint) whipHint.textContent = '等鈴聲響起...';
+        if (whipBtn) whipBtn.classList.remove('sweet-glow');
+      } else if (eng.phase === 'gate_window') {
+        $('pad-whip-label').textContent = '立即出閘！';
+        if (whipHint) whipHint.textContent = '🔔 快按衝出！';
+        if (whipBtn) whipBtn.classList.add('sweet-glow');
       } else {
         $('pad-whip-label').textContent = '節奏打鞭';
+        const inSweetSpot = Math.abs(eng.rhythmValue - 0.5) <= 0.135 && eng.whipCooldown <= 0 && eng.whipsUsed < eng.maxWhips && p.stamina >= 8;
+        if (whipBtn) whipBtn.classList.toggle('sweet-glow', inSweetSpot);
+        if (whipHint) {
+          whipHint.textContent = eng.whipsUsed >= eng.maxWhips
+            ? '鞭數已滿'
+            : inSweetSpot ? '✨ 黃金時機！快按！' : '亮金光即按！';
+        }
       }
 
       const tag = $('hud-status-tag');
@@ -1370,7 +1388,16 @@
       }
     });
 
-    // 鍵盤騎師操控 (依目前視角自動切換方向對應 + 按 V 隨時切換第一人稱/橫向視角)
+    // 三段一鍵步速檔位按鈕 (點一下即鎖定，毋須長按！)
+    document.querySelectorAll('.pace-btn').forEach(btn => {
+      btn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        vibrate(12);
+        applyPaceMode(btn.dataset.pace);
+      });
+    });
+
+    // 鍵盤騎師操控 (同時支援一鍵/長按步速 + 移欄 + 按 V 切換視角)
     window.addEventListener('keydown', (e) => {
       if (!state.engine || state.mode !== 'jockey' || state.engine.phase === 'finished') return;
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', ' '].includes(e.key) || e.code === 'Space') {
@@ -1387,16 +1414,18 @@
         );
         return;
       }
-      const setDir = (dir, padId) => {
+      const handleDirKey = (dir) => {
         const prop = mapDirectionToInput(dir);
-        if (prop) state.engine.input[prop] = true;
-        const el = $(padId);
-        if (el) el.classList.add('active');
+        if (!prop) return;
+        if (prop === 'up') { state.engine.input.up = true; $('pad-inner').classList.add('active'); }
+        else if (prop === 'down') { state.engine.input.down = true; $('pad-outer').classList.add('active'); }
+        else if (prop === 'hold') { applyPaceMode('hold'); }
+        else if (prop === 'urge') { applyPaceMode('urge'); }
       };
-      if (key === 'arrowup' || key === 'w') setDir('top', 'pad-top');
-      if (key === 'arrowdown' || key === 's') setDir('bottom', 'pad-bottom');
-      if (key === 'arrowleft' || key === 'a') setDir('left', 'pad-left');
-      if (key === 'arrowright' || key === 'd') setDir('right', 'pad-right');
+      if (key === 'arrowup' || key === 'w') handleDirKey('top');
+      if (key === 'arrowdown' || key === 's') handleDirKey('bottom');
+      if (key === 'arrowleft' || key === 'a') handleDirKey('left');
+      if (key === 'arrowright' || key === 'd') handleDirKey('right');
       if (e.code === 'Space' && !e.repeat) {
         state.engine.triggerAction();
       }
@@ -1405,59 +1434,70 @@
     window.addEventListener('keyup', (e) => {
       if (!state.engine) return;
       const key = e.key.toLowerCase();
-      const clearDir = (dir, padId) => {
+      const releaseDirKey = (dir) => {
         const prop = mapDirectionToInput(dir);
-        if (prop) state.engine.input[prop] = false;
-        const el = $(padId);
-        if (el) el.classList.remove('active');
+        if (!prop) return;
+        if (prop === 'up') { state.engine.input.up = false; $('pad-inner').classList.remove('active'); }
+        else if (prop === 'down') { state.engine.input.down = false; $('pad-outer').classList.remove('active'); }
+        else if (prop === 'hold' && state.paceMode === 'hold') { applyPaceMode('cruise'); }
+        else if (prop === 'urge' && state.paceMode === 'urge') { applyPaceMode('cruise'); }
       };
-      if (key === 'arrowup' || key === 'w') clearDir('top', 'pad-top');
-      if (key === 'arrowdown' || key === 's') clearDir('bottom', 'pad-bottom');
-      if (key === 'arrowleft' || key === 'a') clearDir('left', 'pad-left');
-      if (key === 'arrowright' || key === 'd') clearDir('right', 'pad-right');
+      if (key === 'arrowup' || key === 'w') releaseDirKey('top');
+      if (key === 'arrowdown' || key === 's') releaseDirKey('bottom');
+      if (key === 'arrowleft' || key === 'a') releaseDirKey('left');
+      if (key === 'arrowright' || key === 'd') releaseDirKey('right');
     });
 
-    // 滑鼠 / 多點觸控 Pointer Events 手掣 (支援手機左手長按轉線 + 右手同時打鞭，絕不卡鍵！)
-    const bindDirBtn = (id, dir) => {
-      const el = $(id);
-      if (!el) return;
-      let activePointerId = null;
+    // 左拇指無縫滑動移欄控制區 (按住左半=向內欄，右半=向外疊，拇指左右滑動即時切換方向毋須抬指！)
+    const steerRocker = $('steer-rocker');
+    if (steerRocker) {
+      let steerPointerId = null;
 
-      const press = (e) => {
+      const updateSteerFromClientX = (clientX) => {
+        if (!state.engine) return;
+        const rect = steerRocker.getBoundingClientRect();
+        const isLeftHalf = (clientX - rect.left) < rect.width * 0.5;
+        state.engine.input.up = isLeftHalf;
+        state.engine.input.down = !isLeftHalf;
+        $('pad-inner').classList.toggle('active', isLeftHalf);
+        $('pad-outer').classList.toggle('active', !isLeftHalf);
+      };
+
+      const stopSteer = (e) => {
+        if (steerPointerId !== null && e && e.pointerId !== undefined && e.pointerId !== steerPointerId) return;
+        steerPointerId = null;
+        if (state.engine) {
+          state.engine.input.up = false;
+          state.engine.input.down = false;
+        }
+        $('pad-inner').classList.remove('active');
+        $('pad-outer').classList.remove('active');
+      };
+
+      steerRocker.addEventListener('pointerdown', (e) => {
         e.preventDefault();
-        if (activePointerId !== null) return;
-        activePointerId = e.pointerId;
-        try { el.setPointerCapture(e.pointerId); } catch (_) {}
-        const prop = mapDirectionToInput(dir);
-        if (state.engine && prop) state.engine.input[prop] = true;
-        el.classList.add('active');
+        if (steerPointerId !== null) return;
+        steerPointerId = e.pointerId;
+        try { steerRocker.setPointerCapture(e.pointerId); } catch (_) {}
         vibrate(10);
-      };
-
-      const release = (e) => {
-        if (activePointerId !== null && e && e.pointerId !== undefined && e.pointerId !== activePointerId) return;
-        activePointerId = null;
-        const prop = mapDirectionToInput(dir);
-        if (state.engine && prop) state.engine.input[prop] = false;
-        el.classList.remove('active');
-      };
-
-      el.addEventListener('pointerdown', press);
-      el.addEventListener('pointerup', release);
-      el.addEventListener('pointercancel', release);
-      el.addEventListener('lostpointercapture', release);
-      el.addEventListener('contextmenu', (e) => e.preventDefault());
-    };
-    bindDirBtn('pad-top', 'top');
-    bindDirBtn('pad-bottom', 'bottom');
-    bindDirBtn('pad-left', 'left');
-    bindDirBtn('pad-right', 'right');
+        updateSteerFromClientX(e.clientX);
+      });
+      steerRocker.addEventListener('pointermove', (e) => {
+        if (steerPointerId === null || e.pointerId !== steerPointerId) return;
+        e.preventDefault();
+        updateSteerFromClientX(e.clientX);
+      });
+      steerRocker.addEventListener('pointerup', stopSteer);
+      steerRocker.addEventListener('pointercancel', stopSteer);
+      steerRocker.addEventListener('lostpointercapture', stopSteer);
+      steerRocker.addEventListener('contextmenu', (e) => e.preventDefault());
+    }
 
     const whipEl = $('pad-whip');
     whipEl.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       whipEl.classList.add('active');
-      vibrate(22);
+      vibrate(24);
       if (state.engine) state.engine.triggerAction();
     });
     const releaseWhip = () => whipEl.classList.remove('active');
