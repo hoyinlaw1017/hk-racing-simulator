@@ -142,7 +142,12 @@ const HKRaceEngine = (() => {
 
     _emitCommentary(msg, meta = {}) {
       if (this.replayEvents) {
-        this.replayEvents.push({ t: this.raceClockSec, msg });
+        this.replayEvents.push({
+          t: Math.round(this.raceClockSec * 100) / 100,
+          msg,
+          priority: meta.priority ?? 2,
+          excitement: meta.excitement ?? 0.5
+        });
       }
       this.onCommentary(msg, meta);
     }

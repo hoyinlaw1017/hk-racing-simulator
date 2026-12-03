@@ -5,43 +5,130 @@
 
 (() => {
   const SAVE_KEY = 'hk_racing_sim_save_v1';
+  const SESSION_SAVE_KEY = 'hk_racing_sim_session_v1';
 
   // 持久化玩家資料
+  function normalizeProfile(parsed) {
+    if (!parsed || typeof parsed !== 'object') {
+      return {
+        balance: 10000,
+        raceNumber: 1,
+        jockeyRides: 0,
+        jockeyWins: 0,
+        jockeyPlaces: 0,
+        jockeyEarnings: 0,
+        betTotalStake: 0,
+        betTotalReturn: 0,
+        history: []
+      };
+    }
+    return {
+      balance: typeof parsed.balance === 'number' && Number.isFinite(parsed.balance) ? Math.max(0, Math.round(parsed.balance)) : 10000,
+      raceNumber: parsed.raceNumber || 1,
+      jockeyRides: Number(parsed.jockeyRides) || 0,
+      jockeyWins: Number(parsed.jockeyWins) || 0,
+      jockeyPlaces: Number(parsed.jockeyPlaces) || 0,
+      jockeyEarnings: Number(parsed.jockeyEarnings) || 0,
+      betTotalStake: Number(parsed.betTotalStake) || 0,
+      betTotalReturn: Number(parsed.betTotalReturn) || 0,
+      history: Array.isArray(parsed.history) ? parsed.history.slice(0, 40) : []
+    };
+  }
+
   function loadProfile() {
     try {
       const raw = localStorage.getItem(SAVE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        return {
-          balance: typeof parsed.balance === 'number' ? parsed.balance : 10000,
-          raceNumber: parsed.raceNumber || 1,
-          jockeyRides: parsed.jockeyRides || 0,
-          jockeyWins: parsed.jockeyWins || 0,
-          jockeyPlaces: parsed.jockeyPlaces || 0,
-          jockeyEarnings: parsed.jockeyEarnings || 0,
-          betTotalStake: parsed.betTotalStake || 0,
-          betTotalReturn: parsed.betTotalReturn || 0,
-          history: Array.isArray(parsed.history) ? parsed.history.slice(0, 40) : []
-        };
-      }
+      if (raw) return normalizeProfile(JSON.parse(raw));
     } catch (_) {}
-    return {
-      balance: 10000,
-      raceNumber: 1,
-      jockeyRides: 0,
-      jockeyWins: 0,
-      jockeyPlaces: 0,
-      jockeyEarnings: 0,
-      betTotalStake: 0,
-      betTotalReturn: 0,
-      history: []
-    };
+    return normalizeProfile(null);
   }
 
   function saveProfile() {
     try {
       localStorage.setItem(SAVE_KEY, JSON.stringify(state.profile));
+      state.lastSavedAt = Date.now();
     } catch (_) {}
+  }
+
+  function buildSessionPayload() {
+    if (!state.meeting || !Array.isArray(state.meeting.races)) return null;
+    // 移除大型重播影格避免超逾 localStorage 空間，並把若中途關閉的 racing 場次回復為 open
+    const cleanRaces = state.meeting.races.map(r => {
+      const { savedReplayBundle, ...rest } = r;
+      return {
+        ...rest,
+        status: rest.status === 'racing' ? 'open' : rest.status
+      };
+    });
+    return {
+      version: 1,
+      savedAt: Date.now(),
+      mode: state.mode,
+      jockeyViewMode: state.jockeyViewMode,
+      meetingTemplateId: state.meetingTemplateId,
+      currentRaceIdx: state.currentRaceIdx,
+      meeting: {
+        ...state.meeting,
+        races: cleanRaces
+      },
+      tickets: state.tickets || [],
+      allUpTickets: state.allUpTickets || [],
+      allUpDraftLegs: state.allUpDraftLegs || []
+    };
+  }
+
+  function saveSessionState() {
+    if (isMpRoom() || !state.meeting) return;
+    try {
+      const payload = buildSessionPayload();
+      if (payload) {
+        localStorage.setItem(SESSION_SAVE_KEY, JSON.stringify(payload));
+        state.lastSavedAt = payload.savedAt;
+      }
+    } catch (_) {}
+  }
+
+  function saveAllProgress() {
+    if (isMpRoom()) return;
+    saveProfile();
+    saveSessionState();
+  }
+
+  function applySessionPayload(parsed) {
+    if (!parsed || !parsed.meeting || !Array.isArray(parsed.meeting.races) || parsed.meeting.races.length === 0) {
+      return false;
+    }
+    state.mode = parsed.mode === 'jockey' ? 'jockey' : 'betting';
+    state.jockeyViewMode = parsed.jockeyViewMode === 'side' ? 'side' : 'fpv';
+    state.meetingTemplateId = parsed.meetingTemplateId || parsed.meeting.templateId || 'hkir';
+    state.meeting = parsed.meeting;
+    state.meeting.races.forEach(r => {
+      if (r.status === 'racing') r.status = 'open';
+    });
+    const maxIdx = state.meeting.races.length - 1;
+    state.currentRaceIdx = Math.max(0, Math.min(maxIdx, Number(parsed.currentRaceIdx) || 0));
+    state.viewingRaceIdx = state.currentRaceIdx;
+    state.tickets = Array.isArray(parsed.tickets) ? parsed.tickets : [];
+    state.allUpTickets = Array.isArray(parsed.allUpTickets) ? parsed.allUpTickets : [];
+    state.allUpDraftLegs = Array.isArray(parsed.allUpDraftLegs) ? parsed.allUpDraftLegs : [];
+    state.lastSavedAt = parsed.savedAt || Date.now();
+
+    const sel = $('select-meeting');
+    if (sel) sel.value = state.meetingTemplateId;
+    syncViewModeUI();
+    viewRaceByIndex(state.currentRaceIdx, true);
+    updateTopbar();
+    return true;
+  }
+
+  function restoreSavedSession() {
+    try {
+      const raw = localStorage.getItem(SESSION_SAVE_KEY);
+      if (!raw) return false;
+      return applySessionPayload(JSON.parse(raw));
+    } catch (_) {
+      return false;
+    }
   }
 
   // 全域狀態
@@ -77,6 +164,9 @@
     mpNoticeTimer: null,
     // 終點影相與賽後重播狀態
     lastOutcome: null,
+    activeReplayBundle: null,
+    replayVoiceOn: true,
+    lastSavedAt: null,
     pfZoom: 1,
     pfHighContrast: false,
     replayController: null,
@@ -130,7 +220,10 @@
     initMultiplayerSystem();
     bindEvents();
     syncViewModeUI();
-    startNewMeeting(state.meetingTemplateId);
+    // 啟動時自動回復上次未完成的賽馬日、餘額、過關單及遊玩進度，關閉網頁絕不重置！
+    if (!restoreSavedSession()) {
+      startNewMeeting(state.meetingTemplateId);
+    }
     updateTopbar();
     startOddsTicker();
     checkInviteUrlParam();
@@ -182,6 +275,8 @@
     HKCommentary.setSpeakingCallback((speaking) => {
       const eq = $('voice-eq');
       if (eq) eq.classList.toggle('speaking', speaking);
+      const req = $('replay-voice-eq');
+      if (req) req.classList.toggle('speaking', speaking);
     });
     populateVoiceSelect();
     window.addEventListener('hk-voices-ready', populateVoiceSelect);
@@ -305,7 +400,7 @@
   }
 
   // 展開全新香港賽馬會賽馬日 (8 場完整真實賽程)
-  function startNewMeeting(templateId = 'hkir') {
+  function startNewMeeting(templateId = 'hkir', persist = true) {
     if (typeof HKCommentary !== 'undefined') HKCommentary.stop();
     closeReplayModal();
     refundAllTickets(true); // 退還未開跑之單場注單及尚未開跑的過關單
@@ -322,6 +417,7 @@
     state.tickets = [];
 
     viewRaceByIndex(0, true);
+    if (persist) saveSessionState();
   }
 
   // 切換大堂檢視的場次 (支援預覽未來場次以組裝「過關」關次)
@@ -379,6 +475,7 @@
       const curRNum = getCurrentRace().raceNumber;
       state.allUpDraftLegs = state.allUpDraftLegs.filter(l => l.raceNumber >= curRNum);
       viewRaceByIndex(state.currentRaceIdx, true);
+      saveSessionState();
     } else {
       // 全日 8 場完賽，輪換下一個經典賽馬日
       const templates = HKData.MEETING_TEMPLATES;
@@ -667,8 +764,9 @@
       });
     });
 
-    // 3. 預覽未來/過往場次橫幅提示
+    // 3. 預覽未來/過往場次橫幅提示 (已完賽且保留重播紀錄時，提供一鍵重播按鈕!)
     const previewBanner = $('preview-race-banner');
+    const previewReplayBtn = $('btn-preview-replay-race');
     const curRace = getCurrentRace();
     if (state.viewingRaceIdx !== state.currentRaceIdx && curRace) {
       previewBanner.classList.remove('hidden');
@@ -677,8 +775,13 @@
         ? `📜 你正檢視已完賽的第 ${viewR.raceNumber} 場「${viewR.name}」`
         : `👀 你正預覽第 ${viewR.raceNumber} 場「${viewR.name} (${viewR.distance}米)」排位表（可直接點「🔥 過關」加入關次！）`;
       $('btn-back-current-race').textContent = `↩️ 返回本場 (第 ${curRace.raceNumber} 場)`;
+      if (previewReplayBtn) {
+        const hasSaved = Boolean(viewR.status === 'finished' && viewR.savedReplayBundle && viewR.savedReplayBundle.replayData);
+        previewReplayBtn.classList.toggle('hidden', !hasSaved);
+      }
     } else {
       previewBanner.classList.add('hidden');
+      if (previewReplayBtn) previewReplayBtn.classList.add('hidden');
     }
 
     // 更新開跑按鈕狀態 (包含聯機全員準備守衛)
@@ -980,6 +1083,7 @@
             updateTopbar();
             renderBettingPanel();
             syncMyMpBets();
+            saveSessionState();
             HKSound.playClick();
           }
         });
@@ -1028,6 +1132,7 @@
             renderBettingPanel();
             renderMeetingSchedule();
             syncMyMpBets();
+            saveSessionState();
             HKSound.playClick();
           }
         });
@@ -1140,6 +1245,7 @@
       renderMeetingSchedule();
       renderRaceCard();
       syncMyMpBets();
+      saveSessionState();
       HKSound.playBetConfirm();
       return;
     }
@@ -1173,6 +1279,7 @@
     renderBettingPanel();
     renderRaceCard();
     syncMyMpBets();
+    saveSessionState();
     HKSound.playBetConfirm();
   }
 
@@ -1587,6 +1694,15 @@
     const race = state.race;
     race.status = 'finished';
     race.results = outcome.results;
+    if (outcome.replayData && outcome.replayData.frames && outcome.replayData.frames.length > 0) {
+      race.savedReplayBundle = {
+        replayData: outcome.replayData,
+        results: outcome.results,
+        isPhotoFinish: Boolean(outcome.isPhotoFinish),
+        meetingName: state.meeting ? state.meeting.name : '',
+        imported: false
+      };
+    }
     state.lastOutcome = outcome;
     // 若勝負在 0.45 馬位內，預設自動啟動 2x 鼻位特寫讓玩家一眼看清勝負！
     state.pfZoom = (outcome.results[1] && outcome.results[1].lengthsBehind <= 0.45) ? 2 : 1;
@@ -1877,44 +1993,257 @@
     }
 
     state.profile.history = state.profile.history.slice(0, 40);
-    saveProfile();
+    saveAllProgress();
     updateTopbar();
     showView('results');
     setTimeout(() => renderCurrentPhotoFinish(), 30);
   }
 
-  // ==================== 第三人稱賽事重播彈窗控制 ====================
-  function openReplayModal() {
-    if (!state.lastOutcome || !state.lastOutcome.replayData || !state.lastOutcome.replayData.frames.length) {
+  // ==================== 賽事回放檔下載與匯入 (.hkrace.json) + 存檔匯出/匯入 (.hksave.json) ====================
+  function triggerJsonDownload(obj, filename) {
+    const jsonStr = JSON.stringify(obj);
+    const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }, 200);
+  }
+
+  function formatStampForFile(date = new Date()) {
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}_${pad(date.getHours())}${pad(date.getMinutes())}`;
+  }
+
+  function buildCompactReplayDownload(bundle) {
+    const rd = bundle.replayData;
+    const round2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
+    const compactFrames = (rd.frames || []).map(f => ({
+      t: round2(f.t),
+      phase: f.phase,
+      runners: (f.runners || []).map(r => ({
+        n: r.n,
+        x: round2(r.x),
+        l: round2(r.l),
+        s: round2(r.s),
+        sp: round2(r.sp),
+        wb: round2(r.wb),
+        wa: round2(r.wa),
+        d: r.d ? 1 : 0,
+        b: r.b ? 1 : 0,
+        f: r.f ? 1 : 0
+      }))
+    }));
+    const { savedReplayBundle, results: _oldRes, ...cleanRace } = rd.race || {};
+    return {
+      type: 'hk_racing_replay',
+      version: 1,
+      savedAt: new Date().toISOString(),
+      meetingName: bundle.meetingName || (state.meeting ? state.meeting.name : ''),
+      isPhotoFinish: Boolean(bundle.isPhotoFinish),
+      results: Array.isArray(bundle.results) ? bundle.results.map(r => ({
+        rank: r.rank,
+        number: r.horse ? r.horse.number : r.number,
+        name: r.horse ? r.horse.name : r.name,
+        jockeyName: r.humanPlayerName || (r.horse && r.horse.jockey ? r.horse.jockey.name : ''),
+        timeStr: r.timeStr,
+        marginStr: r.marginStr
+      })) : null,
+      replayData: {
+        race: cleanRace,
+        mode: rd.mode || 'betting',
+        playerHorseNum: rd.playerHorseNum || null,
+        betHorseNums: Array.isArray(rd.betHorseNums) ? rd.betHorseNums : [],
+        frames: compactFrames,
+        events: Array.isArray(rd.events) ? rd.events : [],
+        winnerTime: rd.winnerTime || 0
+      }
+    };
+  }
+
+  function downloadReplayBundle(bundle = null) {
+    const target = bundle || state.activeReplayBundle || (state.lastOutcome && state.lastOutcome.replayData ? {
+      replayData: state.lastOutcome.replayData,
+      results: state.lastOutcome.results,
+      isPhotoFinish: state.lastOutcome.isPhotoFinish,
+      meetingName: state.meeting ? state.meeting.name : ''
+    } : null);
+
+    if (!target || !target.replayData || !Array.isArray(target.replayData.frames) || target.replayData.frames.length === 0) {
+      alert('暫時沒有可下載的賽事回放數據！');
+      return;
+    }
+    const pkg = buildCompactReplayDownload(target);
+    const race = pkg.replayData.race;
+    const safeName = String(race.name || '賽事').replace(/[\\/:*?"<>|\s]/g, '');
+    const filename = `香江駿馬_R${race.raceNumber || 1}_${safeName}_${race.distance || 1200}m_${formatStampForFile()}.hkrace.json`;
+    triggerJsonDownload(pkg, filename);
+    HKSound.playBetConfirm();
+  }
+
+  async function importReplayFile(file) {
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const rd = parsed && parsed.replayData ? parsed.replayData : parsed;
+      if (!rd || !rd.race || !Array.isArray(rd.race.horses) || !Array.isArray(rd.frames) || rd.frames.length === 0) {
+        alert('檔案格式不正確！請選擇從《香江駿馬》下載的賽事回放檔 (.hkrace.json)。');
+        return;
+      }
+      const modalHist = $('modal-history');
+      if (modalHist) modalHist.classList.add('hidden');
+
+      openReplayModal({
+        replayData: rd,
+        results: parsed.results || null,
+        isPhotoFinish: Boolean(parsed.isPhotoFinish),
+        meetingName: parsed.meetingName || '',
+        imported: true,
+        fileName: file.name
+      });
+      HKSound.playBetConfirm();
+    } catch (err) {
+      alert(`匯入賽事回放失敗：${err && err.message ? err.message : 'JSON 檔案損毀或格式錯誤'}`);
+    }
+  }
+
+  function exportSaveFile() {
+    saveAllProgress();
+    const pkg = {
+      type: 'hk_racing_save',
+      version: 2,
+      exportedAt: new Date().toISOString(),
+      profile: state.profile,
+      session: buildSessionPayload()
+    };
+    const filename = `香江駿馬_存檔_${formatStampForFile()}.hksave.json`;
+    triggerJsonDownload(pkg, filename);
+    HKSound.playBetConfirm();
+  }
+
+  async function importSaveFile(file) {
+    if (!file) return;
+    const curRace = getCurrentRace();
+    if (curRace && curRace.status === 'racing') {
+      alert('賽事進行中無法還原存檔，請待本場完賽後再匯入！');
+      return;
+    }
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      if (!parsed || (!parsed.profile && typeof parsed.balance !== 'number')) {
+        alert('存檔格式不正確！請選擇從《香江駿馬》匯出的存檔檔 (.hksave.json)。');
+        return;
+      }
+      if (isMpRoom()) {
+        HKMultiplayer.leaveRoom(false);
+        $('modal-podium').classList.add('hidden');
+        $('res-mp-card').classList.add('hidden');
+      }
+      const nextProfile = normalizeProfile(parsed.profile || parsed);
+      state.profile = nextProfile;
+      saveProfile();
+
+      if (parsed.session && applySessionPayload(parsed.session)) {
+        saveSessionState();
+      } else {
+        startNewMeeting(state.meetingTemplateId);
+      }
+      updateTopbar();
+      openHistoryModal();
+      HKSound.playBetConfirm();
+      alert(`✅ 存檔已成功還原！\n目前戶口結餘：${fmtMoney(state.profile.balance)}（騎師 ${state.profile.jockeyWins}冠 / ${state.profile.jockeyRides}場）`);
+    } catch (err) {
+      alert(`匯入存檔失敗：${err && err.message ? err.message : '檔案損毀或格式錯誤'}`);
+    }
+  }
+
+  function syncReplayVoiceButtonUI() {
+    const btn = $('btn-replay-voice');
+    if (!btn) return;
+    btn.textContent = state.replayVoiceOn ? '🎙️ 旁述開' : '🔇 旁述關';
+    btn.classList.toggle('active', state.replayVoiceOn);
+  }
+
+  // ==================== 第三人稱賽事重播彈窗控制 (支援賽日重播 + 匯入檔案 + 廣東話現場旁述!) ====================
+  function openReplayModal(customBundle = null) {
+    const bundle = customBundle || (state.lastOutcome && state.lastOutcome.replayData ? {
+      replayData: state.lastOutcome.replayData,
+      results: state.lastOutcome.results,
+      isPhotoFinish: state.lastOutcome.isPhotoFinish,
+      meetingName: state.meeting ? state.meeting.name : '',
+      imported: false
+    } : null);
+
+    if (!bundle || !bundle.replayData || !Array.isArray(bundle.replayData.frames) || !bundle.replayData.frames.length) {
       alert('暫時沒有可重播的賽事紀錄。');
       return;
     }
     if (typeof HKCommentary !== 'undefined') HKCommentary.stop();
     closeReplayModal();
 
-    const replayData = state.lastOutcome.replayData;
+    state.activeReplayBundle = bundle;
+    const replayData = bundle.replayData;
     const race = replayData.race;
-    $('replay-modal-title').textContent = `🎬 第 ${race.raceNumber} 場「${race.name}」(${race.distance}m) 第三人稱重播`;
+    const pill = $('replay-source-pill');
+    if (pill) {
+      pill.textContent = bundle.imported ? '📂 匯入回放' : '● REPLAY';
+      pill.classList.toggle('is-imported', Boolean(bundle.imported));
+    }
+    const meetingPrefix = bundle.meetingName ? `${bundle.meetingName}・` : '';
+    $('replay-modal-title').textContent = `🎬 ${meetingPrefix}第 ${race.raceNumber} 場「${race.name}」(${race.distance}m)`;
     $('modal-replay').classList.remove('hidden');
 
-    // 建立焦點馬匹下拉選單
+    // 預設沿用目前廣東話旁述開關狀態，並支援重播中隨時切換！
+    state.replayVoiceOn = (typeof HKCommentary !== 'undefined') ? HKCommentary.isEnabled() : false;
+    syncReplayVoiceButtonUI();
+
+    // 建立焦點馬匹下拉選單 (兼容賽日重播與匯入檔案的賽果格式)
     const focusSel = $('select-replay-focus');
-    const winnerNum = state.lastOutcome.results[0].horse.number;
+    let winnerNum = null;
+    if (Array.isArray(bundle.results) && bundle.results.length > 0) {
+      winnerNum = bundle.results[0].horse ? bundle.results[0].horse.number : bundle.results[0].number;
+    }
+    if (!winnerNum && replayData.frames.length > 0) {
+      const lastFrame = replayData.frames[replayData.frames.length - 1];
+      if (lastFrame && Array.isArray(lastFrame.runners) && lastFrame.runners.length > 0) {
+        const top = [...lastFrame.runners].sort((a, b) => b.x - a.x)[0];
+        if (top) winnerNum = top.n;
+      }
+    }
     const defaultTarget = replayData.playerHorseNum
       || (replayData.betHorseNums && replayData.betHorseNums[0])
       || winnerNum;
 
     focusSel.innerHTML = `<option value="">領先馬匹 (自動切換)</option>` +
       race.horses.map(h => {
-        const tag = replayData.playerHorseNum === h.number ? ' ★你策騎'
+        const tag = replayData.playerHorseNum === h.number ? ' ★策騎馬'
                   : (replayData.betHorseNums && replayData.betHorseNums.includes(h.number)) ? ' 🎫已投注'
                   : h.number === winnerNum ? ' 🏆冠軍' : '';
         const sel = h.number === defaultTarget ? 'selected' : '';
         return `<option value="${h.number}" ${sel}>${h.number}號 ${h.name}${tag}</option>`;
       }).join('');
 
-    // 初始化重播控制器
+    // 初始化重播控制器 (支援廣東話旁述實時同步發聲!)
     state.replayController = new HKReplayPlayer.ReplayController($('replay-canvas'), replayData, {
+      voiceEnabled: state.replayVoiceOn,
+      onCommentaryEvent: (msg, meta = {}) => {
+        if (!state.replayVoiceOn || typeof HKCommentary === 'undefined') return;
+        if (!HKCommentary.isEnabled()) {
+          HKCommentary.setEnabled(true);
+          updateVoiceButtonUI();
+        }
+        HKCommentary.speak(msg, {
+          priority: meta.priority ?? 2,
+          excitement: meta.excitement ?? 0.6
+        });
+      },
       onUpdateUI: (info) => {
         const tStr = HKRaceEngine.formatRaceTime(info.currentTime);
         const endStr = HKRaceEngine.formatRaceTime(info.endTime);
@@ -1974,6 +2303,8 @@
       state.replayController.destroy();
       state.replayController = null;
     }
+    state.activeReplayBundle = null;
+    if (typeof HKCommentary !== 'undefined') HKCommentary.stop();
     const modal = $('modal-replay');
     if (modal) modal.classList.add('hidden');
   }
@@ -2274,13 +2605,35 @@
     $('modal-podium').classList.remove('hidden');
   }
 
-  // ==================== 歷史紀錄彈窗 ====================
+  // ==================== 存檔管理與歷史紀錄彈窗 ====================
   function openHistoryModal() {
     const p = state.profile;
     const betPL = p.betTotalReturn - p.betTotalStake;
     const winRate = p.jockeyRides > 0 ? ((p.jockeyWins / p.jockeyRides) * 100).toFixed(1) + '%' : '0%';
+    const savedTimeTxt = state.lastSavedAt
+      ? new Date(state.lastSavedAt).toLocaleTimeString('zh-HK', { hour12: false })
+      : '即時自動保存中';
+    const curMeetInfo = state.meeting
+      ? `${state.meeting.name}（第 ${state.currentRaceIdx + 1}/${state.meeting.races.length} 場）`
+      : '尚未開賽';
 
     $('history-modal-body').innerHTML = `
+      <div class="save-mgmt-card">
+        <div class="save-mgmt-head">
+          <h4>💾 遊戲存檔管理（自動持久化 + 跨裝置備份）</h4>
+          <span class="save-status-pill" id="save-status-pill">✅ 已自動存檔・${savedTimeTxt}</span>
+        </div>
+        <p class="save-mgmt-desc">
+          本機瀏覽器會自動保存你的<strong>結餘、戰績、當前賽日進度（${curMeetInfo}）及未結算過關單</strong>，關閉網頁不會重置。你亦可隨時下載存檔檔備份，或於其他裝置匯入還原！
+        </p>
+        <div class="save-mgmt-actions">
+          <button type="button" id="btn-manual-save" class="btn-primary">💾 立即存檔</button>
+          <button type="button" id="btn-export-save" class="btn-gold">⬇️ 下載存檔檔</button>
+          <button type="button" id="btn-import-save" class="btn-secondary">⬆️ 匯入存檔還原</button>
+          <button type="button" id="btn-history-import-replay" class="btn-secondary">🎞️ 匯入賽事回放</button>
+        </div>
+      </div>
+
       <div class="summary-kpi-grid">
         <div class="kpi-card"><span>戶口結餘</span><strong>${fmtMoney(p.balance)}</strong></div>
         <div class="kpi-card"><span>公眾投注總盈虧</span><strong style="color:${betPL >= 0 ? '#4ade80' : '#f87171'}">${betPL >= 0 ? '+' : ''}${fmtMoney(betPL)}</strong></div>
@@ -2301,6 +2654,29 @@
           `).join('')
       }
     `;
+
+    // 綁定存檔管理按鈕
+    const btnManual = $('btn-manual-save');
+    if (btnManual) {
+      btnManual.addEventListener('click', () => {
+        saveAllProgress();
+        HKSound.playBetConfirm();
+        const pill = $('save-status-pill');
+        if (pill) {
+          const nowTxt = new Date().toLocaleTimeString('zh-HK', { hour12: false });
+          pill.textContent = `✅ 手動存檔成功・${nowTxt}`;
+        }
+        btnManual.textContent = '✅ 已成功存檔！';
+        setTimeout(() => { btnManual.textContent = '💾 立即存檔'; }, 1600);
+      });
+    }
+    const btnExport = $('btn-export-save');
+    if (btnExport) btnExport.addEventListener('click', () => exportSaveFile());
+    const btnImport = $('btn-import-save');
+    if (btnImport) btnImport.addEventListener('click', () => { HKSound.playClick(); $('input-import-save').click(); });
+    const btnImpRep = $('btn-history-import-replay');
+    if (btnImpRep) btnImpRep.addEventListener('click', () => { HKSound.playClick(); $('input-import-replay').click(); });
+
     $('modal-history').classList.remove('hidden');
   }
 
@@ -2349,6 +2725,7 @@
         if (isMpHost()) {
           HKMultiplayer.hostUpdateSettings({ mode: m });
         }
+        saveSessionState();
         updateTopbar();
         if (m === 'jockey' && state.viewingRaceIdx !== state.currentRaceIdx) {
           viewRaceByIndex(state.currentRaceIdx, false);
@@ -2429,10 +2806,11 @@
       const mode = state.mpCreateMode;
       $('btn-mp-create').disabled = true;
       try {
+        saveAllProgress(); // 進入聯機前先自動保存單人進度，離房後無縫還原！
         state.mode = mode;
         state.mpBalance = 10000;
         state.mpMyReady = true;
-        startNewMeeting(tplId);
+        startNewMeeting(tplId, false);
         const rm = await HKMultiplayer.createRoom({
           playerName: nick,
           mode,
@@ -2508,7 +2886,9 @@
         HKMultiplayer.leaveRoom(false);
         $('modal-podium').classList.add('hidden');
         $('res-mp-card').classList.add('hidden');
-        startNewMeeting(state.meetingTemplateId);
+        if (!restoreSavedSession()) {
+          startNewMeeting(state.meetingTemplateId);
+        }
         updateTopbar();
       }
     };
@@ -2555,6 +2935,36 @@
     $('btn-back-current-race').addEventListener('click', () => {
       HKSound.playClick();
       viewRaceByIndex(state.currentRaceIdx, false);
+    });
+
+    $('btn-preview-replay-race').addEventListener('click', () => {
+      if (state.race && state.race.savedReplayBundle) {
+        HKSound.playClick();
+        openReplayModal(state.race.savedReplayBundle);
+      }
+    });
+
+    // 主頁匯入賽事回放按鈕 (頂部導覽列 + 大堂賽程表快捷列)
+    ['btn-import-replay-nav', 'btn-import-replay-lobby'].forEach(id => {
+      const el = $(id);
+      if (el) {
+        el.addEventListener('click', () => {
+          HKSound.playClick();
+          $('input-import-replay').click();
+        });
+      }
+    });
+
+    // 隱藏檔案選取器事件：匯入遊戲存檔 & 匯入賽事回放
+    $('input-import-save').addEventListener('change', (e) => {
+      const file = e.target.files && e.target.files[0];
+      e.target.value = '';
+      if (file) importSaveFile(file);
+    });
+    $('input-import-replay').addEventListener('change', (e) => {
+      const file = e.target.files && e.target.files[0];
+      e.target.value = '';
+      if (file) importReplayFile(file);
     });
 
     // 過關本關彩池切換 (獨贏 / 位置)
@@ -2607,6 +3017,7 @@
         HKSound.playClick();
         state.jockeyViewMode = btn.dataset.view;
         syncViewModeUI();
+        saveSessionState();
       });
     });
 
@@ -2622,13 +3033,14 @@
       );
     });
 
-    // 紀錄彈窗
+    // 存檔與紀錄彈窗
     $('btn-history').addEventListener('click', () => { HKSound.playClick(); openHistoryModal(); });
     $('btn-close-history').addEventListener('click', () => $('modal-history').classList.add('hidden'));
     $('btn-close-history-2').addEventListener('click', () => $('modal-history').classList.add('hidden'));
     $('btn-reset-save').addEventListener('click', () => {
-      if (confirm('確定重置所有結餘、投注紀錄及騎師生涯數據？（將恢復為 $10,000）')) {
+      if (confirm('確定重置所有存檔、結餘、當前賽日進度、投注紀錄及騎師生涯數據？（將恢復為 $10,000）')) {
         localStorage.removeItem(SAVE_KEY);
+        localStorage.removeItem(SESSION_SAVE_KEY);
         state.profile = loadProfile();
         $('modal-history').classList.add('hidden');
         startNewMeeting(state.meetingTemplateId);
@@ -2704,8 +3116,27 @@
       renderCurrentPhotoFinish();
     });
     $('btn-open-replay').addEventListener('click', () => { HKSound.playClick(); openReplayModal(); });
+    $('btn-download-replay').addEventListener('click', () => { HKSound.playClick(); downloadReplayBundle(); });
     $('btn-pf-replay').addEventListener('click', () => { HKSound.playClick(); openReplayModal(); });
     $('btn-close-replay').addEventListener('click', () => { HKSound.playClick(); closeReplayModal(); });
+
+    // 重播彈窗內：廣東話旁述開關 + 下載回放檔
+    $('btn-replay-voice').addEventListener('click', () => {
+      HKSound.playClick();
+      state.replayVoiceOn = !state.replayVoiceOn;
+      syncReplayVoiceButtonUI();
+      if (state.replayVoiceOn && typeof HKCommentary !== 'undefined' && !HKCommentary.isEnabled()) {
+        HKCommentary.setEnabled(true);
+        updateVoiceButtonUI();
+      }
+      if (state.replayController) {
+        state.replayController.setVoiceEnabled(state.replayVoiceOn);
+      }
+    });
+    $('btn-replay-download').addEventListener('click', () => {
+      HKSound.playClick();
+      downloadReplayBundle(state.activeReplayBundle);
+    });
 
     // 重播播放器控制項
     $('btn-replay-play').addEventListener('click', () => {
@@ -2901,12 +3332,14 @@
     whipEl.addEventListener('pointercancel', releaseWhip);
     whipEl.addEventListener('contextmenu', (e) => e.preventDefault());
 
-    // 視窗縮放重設 Canvas 解析度
+    // 視窗縮放重設 Canvas 解析度 + 離開頁面自動存檔保護
     window.addEventListener('resize', () => {
       if (state.renderer) state.renderer.resize();
       if (state.replayController) state.replayController.resize();
       if ($('view-results').classList.contains('active')) renderCurrentPhotoFinish();
     });
+    window.addEventListener('pagehide', saveAllProgress);
+    window.addEventListener('beforeunload', saveAllProgress);
   }
 
   document.addEventListener('DOMContentLoaded', init);

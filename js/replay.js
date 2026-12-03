@@ -15,6 +15,9 @@ const HKReplayPlayer = (() => {
       this.frames = replayData.frames || [];
       this.events = replayData.events || [];
       this.onUpdateUI = callbacks.onUpdateUI || (() => {});
+      this.onCommentaryEvent = callbacks.onCommentaryEvent || (() => {});
+      this.voiceEnabled = callbacks.voiceEnabled !== undefined ? Boolean(callbacks.voiceEnabled) : true;
+      this._lastSpokenIdx = -1;
 
       this.renderer = new HKRaceRenderer.RaceRenderer(canvas);
       this.cameraMode = 'chase'; // 預設：第三人稱背後追隨 3D 鏡頭 ('chase' | 'side')
@@ -111,9 +114,51 @@ const HKReplayPlayer = (() => {
       if (!this.playing) this.renderer.render(this.mockEngine);
     }
 
+    setVoiceEnabled(flag) {
+      this.voiceEnabled = Boolean(flag);
+      if (!this.voiceEnabled) {
+        if (typeof HKCommentary !== 'undefined') HKCommentary.stop();
+      } else if (this.playing) {
+        // 開啟重播旁述時，立即補播當前最近一條旁述，給玩家即時反饋
+        const idx = this._findEventIndexAt(this.currentTime + 0.15);
+        if (idx >= 0) {
+          this._lastSpokenIdx = idx;
+          this._speakEvent(this.events[idx]);
+        }
+      }
+      return this.voiceEnabled;
+    }
+
+    isVoiceEnabled() {
+      return this.voiceEnabled;
+    }
+
+    _findEventIndexAt(t) {
+      let found = -1;
+      for (let i = 0; i < this.events.length; i++) {
+        if (this.events[i].t <= t) found = i;
+        else break;
+      }
+      return found;
+    }
+
+    _speakEvent(ev) {
+      if (!ev || !ev.msg || !this.voiceEnabled) return;
+      const frac = Math.max(0, Math.min(1, (ev.t - this.startTime) / Math.max(0.1, this.endTime - this.startTime)));
+      const inferredExc = Math.min(1, 0.38 + frac * 0.62);
+      const isKey = /閘門|開閘|最後直路|最後兩百米|影相|過終點|冠軍/.test(ev.msg);
+      const meta = {
+        priority: ev.priority ?? (isKey ? 3 : 2),
+        excitement: ev.excitement ?? inferredExc
+      };
+      this.onCommentaryEvent(ev.msg, meta);
+    }
+
     seekFraction(frac01) {
       const f = Math.max(0, Math.min(1, frac01));
       this.currentTime = this.startTime + f * Math.max(0.01, this.endTime - this.startTime);
+      if (typeof HKCommentary !== 'undefined') HKCommentary.stop();
+      this._lastSpokenIdx = this._findEventIndexAt(this.currentTime - 0.05);
       this._applyFrameAt(this.currentTime);
       this.renderer.snapCamera();
       this.renderer.render(this.mockEngine);
@@ -122,6 +167,8 @@ const HKReplayPlayer = (() => {
 
     jumpToStart() {
       this.currentTime = this.startTime;
+      if (typeof HKCommentary !== 'undefined') HKCommentary.stop();
+      this._lastSpokenIdx = -1;
       this.mockEngine.particles = [];
       this._applyFrameAt(this.currentTime);
       this.renderer.snapCamera();
@@ -131,6 +178,9 @@ const HKReplayPlayer = (() => {
 
     jumpToStraight() {
       this.currentTime = this.straightJumpTime;
+      if (typeof HKCommentary !== 'undefined') HKCommentary.stop();
+      // 定位至直路前一個事件索引，讓跳到直路時馬上自動播報「轉入最後直路啦！」
+      this._lastSpokenIdx = this._findEventIndexAt(this.currentTime - 0.6);
       this.mockEngine.particles = [];
       this._applyFrameAt(this.currentTime);
       this.renderer.snapCamera();
@@ -143,9 +193,11 @@ const HKReplayPlayer = (() => {
       if (this.playing) return;
       if (this.currentTime >= this.endTime - 0.05) {
         this.currentTime = this.startTime;
+        this._lastSpokenIdx = -1;
       }
       this.playing = true;
       this.lastRealTs = performance.now();
+      this._checkAndTriggerCommentary();
       this.rafId = requestAnimationFrame((ts) => this._loop(ts));
       this._notifyUI();
     }
@@ -156,6 +208,7 @@ const HKReplayPlayer = (() => {
         cancelAnimationFrame(this.rafId);
         this.rafId = null;
       }
+      if (typeof HKCommentary !== 'undefined') HKCommentary.stop();
       this._notifyUI();
     }
 
@@ -166,6 +219,14 @@ const HKReplayPlayer = (() => {
 
     destroy() {
       this.pause();
+    }
+
+    _checkAndTriggerCommentary() {
+      const idx = this._findEventIndexAt(this.currentTime + 0.15);
+      if (idx > this._lastSpokenIdx) {
+        this._lastSpokenIdx = idx;
+        this._speakEvent(this.events[idx]);
+      }
     }
 
     _loop(ts) {
@@ -179,12 +240,20 @@ const HKReplayPlayer = (() => {
       if (this.currentTime >= this.endTime) {
         this.currentTime = this.endTime;
         this._applyFrameAt(this.currentTime);
+        this._checkAndTriggerCommentary();
         this.renderer.render(this.mockEngine);
-        this.pause();
+        // 播畢時保留最後一句「過終點奪冠！」繼續講完，不要強行切斷！
+        this.playing = false;
+        if (this.rafId) {
+          cancelAnimationFrame(this.rafId);
+          this.rafId = null;
+        }
+        this._notifyUI();
         return;
       }
 
       this._applyFrameAt(this.currentTime);
+      this._checkAndTriggerCommentary();
       this._updateReplayParticles(dtReal * this.speed);
       this.renderer.render(this.mockEngine);
       this._notifyUI();

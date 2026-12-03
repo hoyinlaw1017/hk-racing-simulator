@@ -573,7 +573,7 @@ const HKMultiplayer = (() => {
         } else if (msg.type === 'race_clock') {
           callbacks.onRaceClock(msg.t);
         } else if (msg.type === 'race_commentary') {
-          if (remoteProxy) remoteProxy.recordCommentary(msg.msg);
+          if (remoteProxy) remoteProxy.recordCommentary(msg.msg, msg.meta);
           callbacks.onRaceCommentary(msg.msg, msg.meta);
         } else if (msg.type === 'race_feedback') {
           callbacks.onRaceFeedback(msg.category, msg.ev);
@@ -984,8 +984,13 @@ const HKMultiplayer = (() => {
         };
       }),
 
-      recordCommentary(msg) {
-        this.localReplayEvents.push({ t: this.raceClockSec, msg });
+      recordCommentary(msg, meta = {}) {
+        this.localReplayEvents.push({
+          t: Math.round(this.raceClockSec * 100) / 100,
+          msg,
+          priority: (meta && meta.priority) ?? 2,
+          excitement: (meta && meta.excitement) ?? 0.5
+        });
       },
 
       applySnapshot(snap) {

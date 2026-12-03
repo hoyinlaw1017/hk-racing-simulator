@@ -6,7 +6,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="theme-color" content="#062b21" />
   <title>香江駿馬｜香港賽馬模擬遊戲 (騎師模式 & 公眾下注)</title>
-  <link rel="stylesheet" href="css/style.css?v=12" />
+  <link rel="stylesheet" href="css/style.css?v=13" />
 </head>
 <body>
   <!-- 頂部導覽列 -->
@@ -57,7 +57,8 @@
       </div>
 
       <button id="btn-open-mp" class="btn-icon-text mp-nav-btn" title="建立或加入最多 4 人聯機房間">🌐 聯機</button>
-      <button id="btn-history" class="btn-icon-text" title="查看投注及騎師紀錄">📜 紀錄</button>
+      <button id="btn-import-replay-nav" class="btn-icon-text" title="匯入已下載的 .hkrace.json 賽事檔案觀看回放">🎞️ 匯入回放</button>
+      <button id="btn-history" class="btn-icon-text" title="遊戲存檔備份還原與個人戰績紀錄">💾 存檔/紀錄</button>
       <button id="btn-voice-toggle" class="btn-icon-text active-pill" title="開啟/關閉廣東話現場旁述">🎙️ 旁述開</button>
       <button id="btn-sound" class="btn-icon" title="開啟/關閉音效">🔊</button>
     </div>
@@ -92,7 +93,10 @@
             <h3 id="schedule-meeting-name">📅 本日賽程表：浪琴香港國際賽事日</h3>
             <span class="schedule-going-summary" id="schedule-going-summary">草地：好地 ｜ 泥地：好地</span>
           </div>
-          <button type="button" id="btn-toggle-schedule-table" class="btn-icon-text">📋 展開全日詳細表</button>
+          <div class="schedule-header-actions">
+            <button type="button" id="btn-import-replay-lobby" class="btn-icon-text replay-import-btn" title="從電腦或手機匯入已保存的賽事檔案觀看 3D 回放">🎞️ 匯入賽事回放</button>
+            <button type="button" id="btn-toggle-schedule-table" class="btn-icon-text">📋 展開全日詳細表</button>
+          </div>
         </div>
 
         <!-- 互動場次卡片列 (可點選任一場次預覽排位表或挑選過關關次) -->
@@ -119,10 +123,13 @@
         </div>
       </div>
 
-      <!-- 預覽未來場次提示橫幅 (挑選過關時方便一鍵返回本場) -->
+      <!-- 預覽未來/過往場次提示橫幅 (挑選過關時方便一鍵返回本場，已完賽場次可直接重播) -->
       <div class="preview-banner hidden" id="preview-race-banner">
         <span id="preview-banner-text">👀 正在預覽第 4 場「浪琴香港瓶」排位表（可供「過關」選馬）</span>
-        <button type="button" id="btn-back-current-race" class="btn-gold btn-sm">↩️ 返回本場開跑</button>
+        <div class="preview-banner-actions">
+          <button type="button" id="btn-preview-replay-race" class="btn-primary btn-sm hidden">🎬 重播此場賽事</button>
+          <button type="button" id="btn-back-current-race" class="btn-gold btn-sm">↩️ 返回本場開跑</button>
+        </div>
       </div>
 
       <!-- 賽事資訊橫幅 -->
@@ -487,6 +494,7 @@
         </div>
         <div class="results-actions">
           <button id="btn-open-replay" class="btn-primary btn-lg">🎬 第三人稱賽事重播</button>
+          <button id="btn-download-replay" class="btn-secondary btn-lg" title="將今場賽事完整軌跡與旁述下載保存，日後隨時匯入重溫！">💾 下載賽事回放</button>
           <button id="btn-next-race" class="btn-gold btn-lg">➡️ 進入下一場賽事</button>
           <button id="btn-switch-mode-after" class="btn-secondary btn-lg">🔄 切換模式</button>
         </div>
@@ -573,11 +581,11 @@
     </section>
   </main>
 
-  <!-- 歷史紀錄與生涯戰績彈窗 -->
+  <!-- 存檔管理、歷史紀錄與生涯戰績彈窗 -->
   <div id="modal-history" class="modal-backdrop hidden" role="dialog" aria-modal="true">
     <div class="modal-dialog">
       <div class="modal-header">
-        <h3>📜 個人投注及騎師生涯紀錄</h3>
+        <h3>💾 遊戲存檔管理與個人紀錄</h3>
         <button id="btn-close-history" class="btn-icon">✕</button>
       </div>
       <div class="modal-body" id="history-modal-body"></div>
@@ -588,21 +596,32 @@
     </div>
   </div>
 
+  <!-- 隱藏檔案選取器 (供匯入遊戲存檔檔 & 匯入賽事回放檔使用) -->
+  <input type="file" id="input-import-save" accept=".json,.hksave.json,application/json" class="hidden" />
+  <input type="file" id="input-import-replay" accept=".json,.hkrace.json,application/json" class="hidden" />
+
   <!-- 第三人稱賽事重播彈窗 -->
   <div id="modal-replay" class="modal-backdrop hidden" role="dialog" aria-modal="true">
     <div class="modal-dialog modal-replay-dialog">
       <div class="modal-header">
         <div class="replay-header-left">
-          <span class="replay-live-pill">● REPLAY</span>
+          <span class="replay-live-pill" id="replay-source-pill">● REPLAY</span>
           <h3 id="replay-modal-title">🎬 第三人稱賽事重播</h3>
         </div>
         <div class="replay-header-right">
+          <button type="button" id="btn-replay-voice" class="chip-btn active" title="開啟或關閉重播廣東話現場旁述">🎙️ 旁述開</button>
+          <button type="button" id="btn-replay-download" class="chip-btn" title="下載此場賽事完整回放檔 (.hkrace.json)">💾 下載回放</button>
           <span class="broadcast-clock" id="replay-clock">0:00.00</span>
           <button id="btn-close-replay" class="btn-icon">✕</button>
         </div>
       </div>
 
-      <div class="replay-commentary-strip" id="replay-commentary">準備重播賽事...</div>
+      <div class="replay-commentary-bar">
+        <div class="voice-eq" id="replay-voice-eq" title="廣東話重播旁述發聲中">
+          <span></span><span></span><span></span><span></span>
+        </div>
+        <div class="replay-commentary-strip" id="replay-commentary">準備重播賽事...</div>
+      </div>
 
       <div class="replay-stage-grid">
         <div class="replay-canvas-wrap">
@@ -766,14 +785,14 @@
 
   <!-- 載入 MQTT.js (WSS 跨網絡實時聯機，免 NAT/防火牆阻擋) 與遊戲模組 -->
   <script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js" onerror="var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js';document.head.appendChild(s);"></script>
-  <script src="js/data.js?v=12"></script>
-  <script src="js/audio.js?v=12"></script>
-  <script src="js/commentary.js?v=12"></script>
-  <script src="js/betting.js?v=12"></script>
-  <script src="js/engine.js?v=12"></script>
-  <script src="js/renderer.js?v=12"></script>
-  <script src="js/replay.js?v=12"></script>
-  <script src="js/multiplayer.js?v=12"></script>
-  <script src="js/app.js?v=12"></script>
+  <script src="js/data.js?v=13"></script>
+  <script src="js/audio.js?v=13"></script>
+  <script src="js/commentary.js?v=13"></script>
+  <script src="js/betting.js?v=13"></script>
+  <script src="js/engine.js?v=13"></script>
+  <script src="js/renderer.js?v=13"></script>
+  <script src="js/replay.js?v=13"></script>
+  <script src="js/multiplayer.js?v=13"></script>
+  <script src="js/app.js?v=13"></script>
 </body>
 </html>
