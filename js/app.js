@@ -254,8 +254,32 @@
     ['lobby', 'race', 'results'].forEach(v => {
       $(`view-${v}`).classList.toggle('active', v === name);
     });
+    document.body.classList.toggle('is-racing', name === 'race');
+    window.scrollTo({ top: 0, behavior: 'instant' });
     if (name === 'race') {
-      setTimeout(() => state.renderer.resize(), 30);
+      setTimeout(() => state.renderer.resize(), 40);
+    }
+  }
+
+  function vibrate(ms) {
+    try {
+      if (navigator && typeof navigator.vibrate === 'function') navigator.vibrate(ms);
+    } catch (_) {}
+  }
+
+  function updateMobileStickyBar() {
+    const scrollBtn = $('btn-mobile-scroll-panel');
+    const startBtn = $('btn-mobile-start-race');
+    if (!scrollBtn || !startBtn || !state.race) return;
+
+    if (state.mode === 'betting') {
+      const cnt = state.tickets.length;
+      scrollBtn.textContent = cnt > 0 ? `🎫 投注單 (${cnt}注)` : '🎫 前往投注';
+      startBtn.textContent = cnt > 0 ? `🏁 開跑 (${cnt}注)` : '🏁 開始觀賽';
+    } else {
+      const h = state.race.horses.find(x => x.number === state.jockeyMountNum) || state.race.horses[0];
+      scrollBtn.textContent = '👁️ 視角/操控';
+      startBtn.textContent = h ? `🏇 騎 ${h.number}號 上陣！` : '🏇 策騎上陣！';
     }
   }
 
@@ -270,6 +294,7 @@
     $('card-mode-hint').textContent = state.mode === 'betting'
       ? '點擊馬匹查看詳細能力與晨操，或點擊右側「選馬」加入投注'
       : '點擊「選為座騎」挑選你將親自下場策騎出戰的馬匹！';
+    updateMobileStickyBar();
   }
 
   // ==================== 賽前大堂渲染 ====================
@@ -437,6 +462,7 @@
     $('ticket-count').textContent = state.tickets.length;
     const totalStake = state.tickets.reduce((s, t) => s + t.stake, 0);
     $('ticket-total-stake').textContent = fmtMoney(totalStake);
+    updateMobileStickyBar();
 
     if (state.tickets.length === 0) {
       list.innerHTML = `<div class="empty-tip">尚未加入任何注單（選號後按「加入投注單」，或直接免費觀賽）</div>`;
@@ -547,6 +573,7 @@
         <div class="mp-stat"><span>爆發 / 出閘</span><strong>${h.stats.accel} / ${h.stats.gate}</strong></div>
       </div>
     `;
+    updateMobileStickyBar();
   }
 
   // ==================== 賽事啟動與實時動畫循環 ====================
@@ -1233,9 +1260,15 @@
     $('bet-stake-input').addEventListener('input', () => renderBettingPanel());
     $('btn-add-ticket').addEventListener('click', addTicket);
 
-    // 開始賽事按鈕
+    // 開始賽事按鈕 & 手機底部快捷列
     $('btn-start-bet-race').addEventListener('click', startRace);
     $('btn-start-jockey-race').addEventListener('click', startRace);
+    $('btn-mobile-start-race').addEventListener('click', startRace);
+    $('btn-mobile-scroll-panel').addEventListener('click', () => {
+      HKSound.playClick();
+      const target = $('lobby-action-panel');
+      if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
 
     // 賽後按鈕
     $('btn-next-race').addEventListener('click', () => {
@@ -1384,40 +1417,53 @@
       if (key === 'arrowright' || key === 'd') clearDir('right', 'pad-right');
     });
 
-    // 滑鼠 / 觸控面板操控
+    // 滑鼠 / 多點觸控 Pointer Events 手掣 (支援手機左手長按轉線 + 右手同時打鞭，絕不卡鍵！)
     const bindDirBtn = (id, dir) => {
       const el = $(id);
       if (!el) return;
-      const on = (e) => {
+      let activePointerId = null;
+
+      const press = (e) => {
         e.preventDefault();
+        if (activePointerId !== null) return;
+        activePointerId = e.pointerId;
+        try { el.setPointerCapture(e.pointerId); } catch (_) {}
         const prop = mapDirectionToInput(dir);
         if (state.engine && prop) state.engine.input[prop] = true;
         el.classList.add('active');
+        vibrate(10);
       };
-      const off = () => {
+
+      const release = (e) => {
+        if (activePointerId !== null && e && e.pointerId !== undefined && e.pointerId !== activePointerId) return;
+        activePointerId = null;
         const prop = mapDirectionToInput(dir);
         if (state.engine && prop) state.engine.input[prop] = false;
         el.classList.remove('active');
       };
-      el.addEventListener('mousedown', on);
-      el.addEventListener('touchstart', on, { passive: false });
-      window.addEventListener('mouseup', off);
-      el.addEventListener('mouseleave', off);
-      el.addEventListener('touchend', off);
+
+      el.addEventListener('pointerdown', press);
+      el.addEventListener('pointerup', release);
+      el.addEventListener('pointercancel', release);
+      el.addEventListener('lostpointercapture', release);
+      el.addEventListener('contextmenu', (e) => e.preventDefault());
     };
     bindDirBtn('pad-top', 'top');
     bindDirBtn('pad-bottom', 'bottom');
     bindDirBtn('pad-left', 'left');
     bindDirBtn('pad-right', 'right');
 
-    $('pad-whip').addEventListener('mousedown', (e) => {
+    const whipEl = $('pad-whip');
+    whipEl.addEventListener('pointerdown', (e) => {
       e.preventDefault();
+      whipEl.classList.add('active');
+      vibrate(22);
       if (state.engine) state.engine.triggerAction();
     });
-    $('pad-whip').addEventListener('touchstart', (e) => {
-      e.preventDefault();
-      if (state.engine) state.engine.triggerAction();
-    }, { passive: false });
+    const releaseWhip = () => whipEl.classList.remove('active');
+    whipEl.addEventListener('pointerup', releaseWhip);
+    whipEl.addEventListener('pointercancel', releaseWhip);
+    whipEl.addEventListener('contextmenu', (e) => e.preventDefault());
 
     // 視窗縮放重設 Canvas 解析度
     window.addEventListener('resize', () => {
