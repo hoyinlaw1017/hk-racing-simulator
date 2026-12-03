@@ -33,13 +33,14 @@
 
     <div class="topbar-right">
       <div class="venue-selector">
-        <label for="select-venue" class="sr-only">選擇馬場</label>
-        <select id="select-venue" title="切換賽馬場地">
-          <option value="st_turf">沙田草地 (日賽)</option>
-          <option value="hv_turf">跑馬地草地 (夜賽)</option>
-          <option value="st_dirt">沙田全天候泥地</option>
+        <label for="select-meeting" class="sr-only">選擇賽馬日</label>
+        <select id="select-meeting" title="切換香港賽馬會賽馬日">
+          <option value="hkir">🇭🇰 沙田・香港國際賽日 (8場)</option>
+          <option value="champions">🏆 沙田・冠軍賽馬日 (8場)</option>
+          <option value="derby">👑 沙田・打吡及三冠日 (8場)</option>
+          <option value="happyvalley">🌃 跑馬地・一月盃夜賽 (8場)</option>
         </select>
-        <button id="btn-new-race" class="btn-icon-text" title="重新編排新賽事">🔄 換一場</button>
+        <button id="btn-new-race" class="btn-icon-text" title="重新編排全新賽馬日">🔄 新賽日</button>
       </div>
 
       <div class="wallet-pill" id="wallet-pill" title="戶口結餘">
@@ -61,8 +62,49 @@
 
   <!-- 主內容區 -->
   <main class="main-container">
-    <!-- ==================== 1. 賽前大堂 (排位表 / 下注 / 選馬) ==================== -->
+    <!-- ==================== 1. 賽前大堂 (本日賽程 / 排位表 / 下注 / 選馬) ==================== -->
     <section id="view-lobby" class="view active">
+      <!-- 本日香港賽馬會賽程表 (全日 8 場) -->
+      <div class="card schedule-card" id="meeting-schedule-card">
+        <div class="schedule-header">
+          <div class="schedule-title-wrap">
+            <span class="schedule-day-tag" id="schedule-venue-tag">沙田日賽</span>
+            <h3 id="schedule-meeting-name">📅 本日賽程表：浪琴香港國際賽事日</h3>
+            <span class="schedule-going-summary" id="schedule-going-summary">草地：好地 ｜ 泥地：好地</span>
+          </div>
+          <button type="button" id="btn-toggle-schedule-table" class="btn-icon-text">📋 展開全日詳細表</button>
+        </div>
+
+        <!-- 互動場次卡片列 (可點選任一場次預覽排位表或挑選過關關次) -->
+        <div class="schedule-strip" id="schedule-strip"></div>
+
+        <!-- 可展開的全日詳細賽程表 -->
+        <div class="schedule-table-wrap hidden" id="schedule-full-table-wrap">
+          <table class="schedule-table">
+            <thead>
+              <tr>
+                <th>場次</th>
+                <th>時間</th>
+                <th>賽事名稱</th>
+                <th>班次</th>
+                <th>跑道</th>
+                <th>途程</th>
+                <th>場地</th>
+                <th>總獎金</th>
+                <th>狀態 / 頭馬</th>
+              </tr>
+            </thead>
+            <tbody id="schedule-full-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 預覽未來場次提示橫幅 (挑選過關時方便一鍵返回本場) -->
+      <div class="preview-banner hidden" id="preview-race-banner">
+        <span id="preview-banner-text">👀 正在預覽第 4 場「浪琴香港瓶」排位表（可供「過關」選馬）</span>
+        <button type="button" id="btn-back-current-race" class="btn-gold btn-sm">↩️ 返回本場開跑</button>
+      </div>
+
       <!-- 賽事資訊橫幅 -->
       <div class="race-banner" id="race-banner">
         <div class="race-banner-main">
@@ -154,19 +196,41 @@
               <h3>🎫 香港賽馬會・公眾投注站</h3>
             </div>
 
-            <!-- 彩池選擇 -->
+            <!-- 彩池選擇 (3x2：獨贏 / 位置 / 連贏 / 位置Q / 單T / 混合過關) -->
             <div class="bet-type-tabs" id="bet-type-tabs">
               <button class="bet-tab active" data-type="WIN">獨贏</button>
               <button class="bet-tab" data-type="PLACE">位置</button>
               <button class="bet-tab" data-type="QUINELLA">連贏 Q</button>
               <button class="bet-tab" data-type="QUINELLA_PLACE">位置Q</button>
               <button class="bet-tab" data-type="TRIO">單T</button>
+              <button class="bet-tab allup-tab" data-type="ALLUP">🔥 過關</button>
             </div>
             <p class="bet-type-desc" id="bet-type-desc">選中第 1 名衝線馬匹即可獲派彩</p>
 
+            <!-- 過關專屬組裝區 (選擇 過關 Tab 時顯示) -->
+            <div class="allup-builder hidden" id="allup-builder">
+              <div class="allup-row-head">
+                <span>1. 切換場次選關 (最多 4 關)</span>
+                <span class="allup-formula-badge" id="allup-formula-badge">未滿 2 關</span>
+              </div>
+              <div class="allup-race-pills" id="allup-race-pills"></div>
+
+              <div class="allup-row-head" style="margin-top:8px">
+                <span>2. 本關彩池 (第 <strong id="allup-cur-rnum">1</strong> 場)</span>
+                <div class="allup-pool-toggle">
+                  <button type="button" class="chip-btn active" id="btn-allup-pool-win" data-apool="WIN">獨贏</button>
+                  <button type="button" class="chip-btn" id="btn-allup-pool-place" data-apool="PLACE">位置</button>
+                </div>
+              </div>
+
+              <div class="allup-draft-list" id="allup-draft-list">
+                <div class="empty-tip" style="padding:8px">點選下方馬號即可將此場加入過關單（需選 2 至 4 個不同場次）</div>
+              </div>
+            </div>
+
             <!-- 快速選號按鈕陣列 -->
             <div class="section-label">
-              <span>選擇心水馬號</span>
+              <span id="bet-pick-title">選擇心水馬號</span>
               <span id="bet-pick-counter" class="accent-text">已選 0 / 1</span>
             </div>
             <div class="horse-number-grid" id="bet-number-grid"></div>
@@ -200,11 +264,20 @@
 
             <!-- 目前注單列表 -->
             <div class="ticket-list-header">
-              <span>已落注單 (<span id="ticket-count">0</span>)</span>
+              <span>本場單場注單 (<span id="ticket-count">0</span>)</span>
               <span>總注額：<strong id="ticket-total-stake">$0</strong></span>
             </div>
             <div class="ticket-list" id="ticket-list">
               <div class="empty-tip">尚未加入任何注單（亦可直接免費觀賽）</div>
+            </div>
+
+            <!-- 進行中跨場過關注單 -->
+            <div class="active-allup-section hidden" id="active-allup-section">
+              <div class="ticket-list-header">
+                <span>🔥 本日過關注單 (<span id="allup-active-count">0</span>)</span>
+                <span class="accent-text">跨場自動過關派彩</span>
+              </div>
+              <div class="ticket-list" id="active-allup-list"></div>
             </div>
 
             <button id="btn-start-bet-race" class="btn-primary btn-lg btn-block">
