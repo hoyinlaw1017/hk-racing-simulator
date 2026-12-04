@@ -177,6 +177,7 @@
     mpCreateMode: 'betting',
     mpPodiumMode: 'betting',
     mpMyReady: false,
+    mpMeetingSeq: 0,
     raceResultsShown: false
   };
 
@@ -556,6 +557,36 @@
       })
       .filter(Boolean);
     return { ...outcome, results: hydratedResults };
+  }
+
+  // 客端安全同步進入房主已切換的下一場大堂 (保留上一場本地重播檔，同時徹底切離賽果/賽道畫面！)
+  function advanceGuestToLobbyRace(nextIdx) {
+    if (!state.meeting || !Array.isArray(state.meeting.races)) return;
+    const clampedIdx = Math.max(0, Math.min(state.meeting.races.length - 1, Number(nextIdx) || 0));
+    stopActiveRaceLoop();
+    state.engine = null;
+    state.raceResultsShown = false;
+    $('modal-podium').classList.add('hidden');
+    closeReplayModal();
+
+    state.currentRaceIdx = clampedIdx;
+    state.viewingRaceIdx = clampedIdx;
+    state.tickets = [];
+    const curRNum = state.meeting.races[clampedIdx].raceNumber;
+    state.allUpDraftLegs = state.allUpDraftLegs.filter(l => l.raceNumber >= curRNum);
+
+    const rm = HKMultiplayer.getRoom();
+    if (rm) {
+      state.mode = rm.mode;
+      const me = rm.players.find(p => p.id === HKMultiplayer.getMyId());
+      if (me) {
+        state.mpMyReady = Boolean(me.ready);
+        if (me.mountNum) state.jockeyMountNum = me.mountNum;
+      }
+    }
+    viewRaceByIndex(clampedIdx, true);
+    updateTopbar();
+    updateRaceStartButtons();
   }
 
   function showView(name) {
@@ -2424,22 +2455,23 @@
             else renderBettingPanel();
           }
 
-          // 防卡死自癒守衛：若參加者仍停留在賽道直播畫面，但房主狀態已完賽／進入下一場／頒獎台，立即自動追齊脫困！
-          const isStuckInRaceView = $('view-race') && $('view-race').classList.contains('active');
-          if (isMpGuest() && isStuckInRaceView && !state.raceResultsShown) {
-            if (rm.phase === 'results') {
+          // 全方位防卡死自癒守衛 (涵蓋賽道直播頁 + 舊場賽果頁 + 新賽日切換 + 頒獎台！)
+          if (isMpGuest()) {
+            const inRaceView = $('view-race') && $('view-race').classList.contains('active');
+            const inResultsView = $('view-results') && $('view-results').classList.contains('active');
+            const needFreshMeeting = !state.meeting || (rm.meetingSeq && state.mpMeetingSeq && rm.meetingSeq !== state.mpMeetingSeq);
+
+            if (needFreshMeeting) {
+              HKMultiplayer.requestMeetingSync();
+            } else if (rm.phase === 'lobby' && (inResultsView || inRaceView || rm.currentRaceIdx !== state.currentRaceIdx)) {
+              advanceGuestToLobbyRace(rm.currentRaceIdx);
+            } else if (rm.phase === 'results' && inRaceView && !state.raceResultsShown) {
               showCanvasToast('🔄 正在同步房主官方賽果...', '#38bdf8', 1500);
               HKMultiplayer.requestFinishSync(rm.currentRaceIdx);
-            } else if (rm.phase === 'lobby' && rm.currentRaceIdx !== state.currentRaceIdx) {
+            } else if (rm.phase === 'podium' && $('modal-podium').classList.contains('hidden')) {
               stopActiveRaceLoop();
               state.engine = null;
-              state.currentRaceIdx = rm.currentRaceIdx;
-              state.viewingRaceIdx = rm.currentRaceIdx;
-              viewRaceByIndex(state.currentRaceIdx, true);
-            } else if (rm.phase === 'podium') {
-              stopActiveRaceLoop();
-              state.engine = null;
-              showView('lobby');
+              if (inRaceView) showView('lobby');
               showPodiumModal(rm);
             }
           }
@@ -2451,14 +2483,29 @@
           }
         }
       },
-      onMeetingSync: (meeting, currentRaceIdx) => {
+      onMeetingSync: (meeting, currentRaceIdx, meetingSeq = 1) => {
         // 客端收到房主同步的完整 8 場賽程表 (先確保中止舊場動畫循環，避免背景殘留空跑!)
         stopActiveRaceLoop();
         state.engine = null;
         state.raceResultsShown = false;
         $('modal-podium').classList.add('hidden');
         closeReplayModal();
+        // 還原已精簡的既有場次 results.horse 參照 (若有)
+        if (meeting && Array.isArray(meeting.races)) {
+          meeting.races.forEach(r => {
+            if (Array.isArray(r.results) && Array.isArray(r.horses)) {
+              const byNum = new Map(r.horses.map(h => [h.number, h]));
+              r.results = r.results
+                .map(item => {
+                  const horse = item.horse || byNum.get(item.horseNum) || null;
+                  return horse ? { ...item, horse } : null;
+                })
+                .filter(Boolean);
+            }
+          });
+        }
         state.meeting = meeting;
+        state.mpMeetingSeq = meetingSeq || 1;
         state.meetingTemplateId = meeting.templateId;
         state.currentRaceIdx = currentRaceIdx || 0;
         state.viewingRaceIdx = state.currentRaceIdx;
@@ -2478,6 +2525,16 @@
         }
         viewRaceByIndex(state.currentRaceIdx, true);
         updateTopbar();
+      },
+      onRaceAdvance: (nextIdx, meetingSeq) => {
+        if (!state.meeting || (meetingSeq && state.mpMeetingSeq && meetingSeq !== state.mpMeetingSeq)) {
+          HKMultiplayer.requestMeetingSync();
+          return;
+        }
+        const inLobby = $('view-lobby') && $('view-lobby').classList.contains('active');
+        if (!inLobby || state.currentRaceIdx !== nextIdx) {
+          advanceGuestToLobbyRace(nextIdx);
+        }
       },
       onRaceStart: (msg) => {
         startGuestRace(msg);

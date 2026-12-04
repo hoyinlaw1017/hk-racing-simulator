@@ -40,6 +40,7 @@ const HKMultiplayer = (() => {
     onRoomUpdate: () => {},
     onRoomNotice: () => {},
     onMeetingSync: () => {},
+    onRaceAdvance: () => {},
     onRaceStart: () => {},
     onRaceFrame: () => {},
     onRaceClock: () => {},
@@ -125,6 +126,27 @@ const HKMultiplayer = (() => {
     if (!r) return null;
     const { _meetingRef, ...wire } = r;
     return wire;
+  }
+
+  // 清除大型重播影格 (savedReplayBundle) 與冗餘結果物件，避免 meeting_sync 膨脹至數百 KB 被公共 MQTT Broker 丟包！
+  function _cleanMeetingForWire(meeting) {
+    if (!meeting || !Array.isArray(meeting.races)) return meeting;
+    return {
+      ...meeting,
+      races: meeting.races.map(race => {
+        const { savedReplayBundle, ...rest } = race;
+        const lightResults = Array.isArray(rest.results)
+          ? rest.results.map(r => ({
+              rank: r.rank,
+              horseNum: r.horse ? r.horse.number : r.horseNum,
+              timeStr: r.timeStr,
+              marginStr: r.marginStr,
+              lengthsBehind: r.lengthsBehind
+            }))
+          : null;
+        return { ...rest, results: lightResults };
+      })
+    };
   }
 
   function _clearFinishRetries() {
@@ -281,6 +303,7 @@ const HKMultiplayer = (() => {
       code: roomCode,
       hostId: myId,
       seq: 1,
+      meetingSeq: 1,
       mode: mode || 'betting',
       meetingTemplateId: meetingTemplateId || 'hkir',
       locked: false,
@@ -334,6 +357,7 @@ const HKMultiplayer = (() => {
         type: 'hb',
         ts: Date.now(),
         seq: room.seq || 0,
+        meetingSeq: room.meetingSeq || 1,
         pCount: room.players.length,
         phase: room.phase,
         raceIdx: room.currentRaceIdx
@@ -373,14 +397,29 @@ const HKMultiplayer = (() => {
       const existing = room.players.find(p => p.id === pid);
       if (existing) {
         const wireRoom = _cleanRoomForWire(room);
+        const needFreshMeeting = Boolean(msg.needMeeting)
+          || (typeof msg.meetingSeq === 'number' && msg.meetingSeq !== (room.meetingSeq || 1));
+        if (needFreshMeeting && room._meetingRef) {
+          _sendToPlayer(pid, {
+            type: 'meeting_sync',
+            meeting: _cleanMeetingForWire(room._meetingRef),
+            currentRaceIdx: room.currentRaceIdx,
+            meetingSeq: room.meetingSeq || 1
+          }, 1);
+        }
         _sendToPlayer(pid, { type: 'room_state', room: wireRoom }, 1);
-        // 若房主已完賽或已入頒獎台，主動把快取賽果／頒獎台狀態一併補發給該客端，徹底根治卡在賽場！
+        // 若房主已完賽、已進下一場或已入頒獎台，主動補發精簡狀態，徹底根治卡在賽場或舊賽果頁！
         if (room.phase === 'results' && lastFinishedRace) {
           _sendToPlayer(pid, { type: 'race_finish', outcome: lastFinishedRace.outcome, room: wireRoom }, 1);
         } else if (room.phase === 'podium') {
           _sendToPlayer(pid, { type: 'day_podium', room: wireRoom }, 1);
-        } else if (room.phase === 'lobby' && room._meetingRef && typeof msg.raceIdx === 'number' && msg.raceIdx !== room.currentRaceIdx) {
-          _sendToPlayer(pid, { type: 'meeting_sync', meeting: room._meetingRef, currentRaceIdx: room.currentRaceIdx }, 1);
+        } else if (room.phase === 'lobby' && !needFreshMeeting && typeof msg.raceIdx === 'number' && msg.raceIdx !== room.currentRaceIdx) {
+          _sendToPlayer(pid, {
+            type: 'race_advance',
+            currentRaceIdx: room.currentRaceIdx,
+            meetingSeq: room.meetingSeq || 1,
+            room: wireRoom
+          }, 1);
         }
       } else {
         _sendToPlayer(pid, { type: 'kicked', reason: '你因切換背景或斷線已離開房間，請重新加入。' }, 1);
@@ -396,8 +435,13 @@ const HKMultiplayer = (() => {
           _sendToPlayer(pid, { type: 'race_finish', outcome: lastFinishedRace.outcome, room: wireRoom }, 1);
         } else if (room.phase === 'podium') {
           _sendToPlayer(pid, { type: 'day_podium', room: wireRoom }, 1);
-        } else if (room.phase === 'lobby' && room._meetingRef) {
-          _sendToPlayer(pid, { type: 'meeting_sync', meeting: room._meetingRef, currentRaceIdx: room.currentRaceIdx }, 1);
+        } else if (room.phase === 'lobby') {
+          _sendToPlayer(pid, {
+            type: 'race_advance',
+            currentRaceIdx: room.currentRaceIdx,
+            meetingSeq: room.meetingSeq || 1,
+            room: wireRoom
+          }, 1);
           _sendToPlayer(pid, { type: 'room_state', room: wireRoom }, 1);
         } else {
           _sendToPlayer(pid, { type: 'room_state', room: wireRoom }, 1);
@@ -426,8 +470,9 @@ const HKMultiplayer = (() => {
         if (room._meetingRef) {
           _sendToPlayer(pid, {
             type: 'meeting_sync',
-            meeting: room._meetingRef,
-            currentRaceIdx: room.currentRaceIdx
+            meeting: _cleanMeetingForWire(room._meetingRef),
+            currentRaceIdx: room.currentRaceIdx,
+            meetingSeq: room.meetingSeq || 1
           }, 1);
         }
         _sendToPlayer(pid, { type: 'room_state', room: _cleanRoomForWire(room) }, 1);
@@ -465,8 +510,9 @@ const HKMultiplayer = (() => {
       if (room._meetingRef) {
         _sendToPlayer(pid, {
           type: 'meeting_sync',
-          meeting: room._meetingRef,
-          currentRaceIdx: room.currentRaceIdx
+          meeting: _cleanMeetingForWire(room._meetingRef),
+          currentRaceIdx: room.currentRaceIdx,
+          meetingSeq: room.meetingSeq || 1
         }, 1);
       }
       _syncRoomToAll();
@@ -592,13 +638,18 @@ const HKMultiplayer = (() => {
           if (room) {
             const hostFinishedThisRace = msg.phase === 'results' && guestFinishedRaceIdx !== msg.raceIdx;
             const phaseOrSeqDrift = (msg.seq && msg.seq > (room.seq || 0))
+              || (msg.meetingSeq && msg.meetingSeq !== (room.meetingSeq || 1))
               || (typeof msg.pCount === 'number' && msg.pCount !== room.players.length)
               || (msg.phase && msg.phase !== room.phase)
               || (typeof msg.raceIdx === 'number' && msg.raceIdx !== room.currentRaceIdx);
             if (hostFinishedThisRace) {
               requestFinishSync(msg.raceIdx);
             } else if (phaseOrSeqDrift) {
-              _sendToHost({ type: 'sync_req', raceIdx: room.currentRaceIdx }, 1);
+              _sendToHost({
+                type: 'sync_req',
+                raceIdx: room.currentRaceIdx,
+                meetingSeq: room.meetingSeq || 1
+              }, 1);
             }
           }
           return;
@@ -637,7 +688,11 @@ const HKMultiplayer = (() => {
           }
           callbacks.onRoomUpdate(room);
         } else if (msg.type === 'meeting_sync') {
-          callbacks.onMeetingSync(msg.meeting, msg.currentRaceIdx);
+          callbacks.onMeetingSync(msg.meeting, msg.currentRaceIdx, msg.meetingSeq || 1);
+        } else if (msg.type === 'race_advance') {
+          if (msg.room) room = msg.room;
+          if (room) callbacks.onRoomUpdate(room);
+          callbacks.onRaceAdvance(msg.currentRaceIdx, msg.meetingSeq || (room ? room.meetingSeq : 1));
         } else if (msg.type === 'mount_rejected') {
           alert(msg.reason);
         } else if (msg.type === 'race_start') {
@@ -777,6 +832,7 @@ const HKMultiplayer = (() => {
     if (meetingTemplateId) room.meetingTemplateId = meetingTemplateId;
     if (meeting) {
       room._meetingRef = meeting;
+      room.meetingSeq = (room.meetingSeq || 1) + 1;
       room.currentRaceIdx = 0;
       room.dayFinished = false;
       room.phase = 'lobby';
@@ -794,7 +850,12 @@ const HKMultiplayer = (() => {
         used.add(mNum);
         p.mountNum = mNum;
       });
-      _broadcast({ type: 'meeting_sync', meeting, currentRaceIdx: 0 }, 1);
+      _broadcast({
+        type: 'meeting_sync',
+        meeting: _cleanMeetingForWire(meeting),
+        currentRaceIdx: 0,
+        meetingSeq: room.meetingSeq
+      }, 1);
     }
     _syncRoomToAll();
     return true;
@@ -950,9 +1011,13 @@ const HKMultiplayer = (() => {
       p.mountNum = m;
     });
     _syncRoomToAll();
-    if (room._meetingRef) {
-      _broadcast({ type: 'meeting_sync', meeting: room._meetingRef, currentRaceIdx: nextIdx }, 1);
-    }
+    // 只需廣播超輕量 race_advance (~600 bytes)，免重傳整份 8 場賽程表及重播影格，零掉包且保留客端第 1 場重播檔！
+    _broadcast({
+      type: 'race_advance',
+      currentRaceIdx: nextIdx,
+      meetingSeq: room.meetingSeq || 1,
+      room: _cleanRoomForWire(room)
+    }, 1);
   }
 
   // ==================== 通用 / 客端操作 API ====================
@@ -1048,9 +1113,22 @@ const HKMultiplayer = (() => {
     }, 1);
   }
 
-  function requestRoomSync() {
+  function requestRoomSync(opts = {}) {
     if (role !== 'guest' || !room) return;
-    _sendToHost({ type: 'sync_req', raceIdx: room.currentRaceIdx }, 1);
+    _sendToHost({
+      type: 'sync_req',
+      raceIdx: room.currentRaceIdx,
+      needMeeting: Boolean(opts.needMeeting),
+      meetingSeq: typeof opts.meetingSeq === 'number' ? opts.meetingSeq : undefined
+    }, 1);
+  }
+
+  function requestMeetingSync() {
+    if (role !== 'guest' || !room) return;
+    const now = Date.now();
+    if (now - lastFinishReqMs < 900) return;
+    lastFinishReqMs = now;
+    _sendToHost({ type: 'sync_req', raceIdx: room.currentRaceIdx, needMeeting: true }, 1);
   }
 
   // ==================== 客端 60fps 平滑插值代理 + 本地重播錄製 ====================
@@ -1321,6 +1399,7 @@ const HKMultiplayer = (() => {
     sendGuestAction,
     requestFinishSync,
     requestRoomSync,
+    requestMeetingSync,
     createRemoteProxy
   };
 })();
