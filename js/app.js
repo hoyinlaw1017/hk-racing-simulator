@@ -338,9 +338,9 @@
       list.innerHTML = isFpv
         ? `
           <li><kbd>Space</kbd> <strong>開閘反應 & 節奏打鞭</strong>：開閘瞬間按下搶先彈出；直路對準黃金區間打鞭爆發加速！</li>
-          <li><kbd>←</kbd> <kbd>→</kbd> 或 <kbd>A</kbd> <kbd>D</kbd> <strong>左右移欄走位</strong>：向左貼近內欄慳位、向右移出外疊望空衝刺。</li>
+          <li><kbd>←</kbd> <kbd>→</kbd> 或 <kbd>A</kbd> <kbd>D</kbd> <strong>左右移欄走位</strong>：香港右轉賽道向右貼近純白內欄慳位、向左移出外疊望空衝刺。</li>
           <li><kbd>↑</kbd> / <kbd>W</kbd> <strong>推騎推進</strong>：俯身積極催策加速佔取先機。</li>
-          <li><kbd>↓</kbd> / <kbd>S</kbd> <strong>收韁留力</strong>：躲於前馬身後「遮擋」大幅節省 38% 體力。</li>
+          <li><kbd>↓</kbd> / <kbd>S</kbd> <strong>收韁留力</strong>：躲於前馬身後「遮擋」大幅節省並回補體力，直路爆發更強！</li>
           <li><kbd>V</kbd> <strong>即時切換視角</strong>：隨時於「第一人稱」與「橫向視角」切換。</li>
         `
         : `
@@ -351,12 +351,30 @@
         `;
     }
 
-    // 賽中移欄雙鍵箭咀文字同步
+    // 賽中移欄雙鍵箭咀及標籤同步 (第一人稱香港右轉：左鍵=向外疊, 右鍵=向內欄；橫向視角：左鍵=向內欄, 右鍵=向外疊)
     const padIn = $('pad-inner');
     const padOut = $('pad-outer');
+    const lblIn = $('lbl-pad-inner');
+    const lblOut = $('lbl-pad-outer');
     if (padIn && padOut) {
-      padIn.querySelector('.steer-arrow').textContent = isFpv ? '◀' : '▲';
-      padOut.querySelector('.steer-arrow').textContent = isFpv ? '▶' : '▼';
+      if (isFpv) {
+        padIn.querySelector('.steer-arrow').textContent = '◀';
+        padOut.querySelector('.steer-arrow').textContent = '▶';
+        if (lblIn) lblIn.textContent = '向外疊';
+        if (lblOut) lblOut.textContent = '向內欄';
+        padIn.title = '移出外疊望空 (← / A)';
+        padOut.title = '貼近內欄慳位 (→ / D)';
+      } else {
+        const ori = (state.renderer && typeof state.renderer.getSideViewOrientation === 'function')
+          ? state.renderer.getSideViewOrientation()
+          : { innerAtTop: true };
+        padIn.querySelector('.steer-arrow').textContent = ori.innerAtTop ? '▲' : '▼';
+        padOut.querySelector('.steer-arrow').textContent = ori.innerAtTop ? '▼' : '▲';
+        if (lblIn) lblIn.textContent = '向內欄';
+        if (lblOut) lblOut.textContent = '向外疊';
+        padIn.title = '貼近內欄慳位';
+        padOut.title = '移出外疊望空';
+      }
     }
 
     // 切換視角時清空殘留移欄狀態，保留已選步速檔位
@@ -382,13 +400,14 @@
     }
   }
 
-  // 依據目前視角，將方向輸入 (top/bottom/left/right) 對應至引擎動作 (up=內欄, down=外疊, hold=留力, urge=推騎)
+  // 依據目前視角，將方向輸入 (top/bottom/left/right) 對應至引擎動作 (up=內欄 lane-, down=外疊 lane+, hold=留力, urge=推騎)
   function mapDirectionToInput(dir) {
     if (state.jockeyViewMode === 'fpv') {
+      // 香港右轉賽道：畫面右側為內欄 (up)，左側為外疊 (down)
       if (dir === 'top') return 'urge';
       if (dir === 'bottom') return 'hold';
-      if (dir === 'left') return 'up';
-      if (dir === 'right') return 'down';
+      if (dir === 'left') return 'down';
+      if (dir === 'right') return 'up';
     } else {
       const ori = (state.renderer && typeof state.renderer.getSideViewOrientation === 'function')
         ? state.renderer.getSideViewOrientation()
@@ -3250,12 +3269,18 @@
         );
         return;
       }
+      const getSteerPadForProp = (prop) => {
+        if (state.jockeyViewMode === 'fpv') {
+          return prop === 'down' ? $('pad-inner') : $('pad-outer');
+        }
+        return prop === 'up' ? $('pad-inner') : $('pad-outer');
+      };
       const handleDirKey = (dir) => {
         const prop = activeKeyPropMap.get(key) || mapDirectionToInput(dir);
         if (!prop) return;
         activeKeyPropMap.set(key, prop);
-        if (prop === 'up') { state.engine.input.up = true; $('pad-inner').classList.add('active'); }
-        else if (prop === 'down') { state.engine.input.down = true; $('pad-outer').classList.add('active'); }
+        if (prop === 'up') { state.engine.input.up = true; getSteerPadForProp('up').classList.add('active'); }
+        else if (prop === 'down') { state.engine.input.down = true; getSteerPadForProp('down').classList.add('active'); }
         else if (prop === 'hold') { applyPaceMode('hold'); }
         else if (prop === 'urge') { applyPaceMode('urge'); }
         if (isMpGuest()) HKMultiplayer.sendGuestInput(state.engine.input);
@@ -3276,9 +3301,15 @@
         const prop = activeKeyPropMap.get(key) || mapDirectionToInput(dir);
         activeKeyPropMap.delete(key);
         if (!prop) return;
-        if (prop === 'up') { state.engine.input.up = false; $('pad-inner').classList.remove('active'); }
-        else if (prop === 'down') { state.engine.input.down = false; $('pad-outer').classList.remove('active'); }
-        else if (prop === 'hold' && state.paceMode === 'hold') { applyPaceMode('cruise'); }
+        if (prop === 'up') {
+          state.engine.input.up = false;
+          $('pad-inner').classList.remove('active');
+          $('pad-outer').classList.remove('active');
+        } else if (prop === 'down') {
+          state.engine.input.down = false;
+          $('pad-inner').classList.remove('active');
+          $('pad-outer').classList.remove('active');
+        } else if (prop === 'hold' && state.paceMode === 'hold') { applyPaceMode('cruise'); }
         else if (prop === 'urge' && state.paceMode === 'urge') { applyPaceMode('cruise'); }
         if (isMpGuest()) HKMultiplayer.sendGuestInput(state.engine.input);
       };
@@ -3288,7 +3319,7 @@
       if (key === 'arrowright' || key === 'd') releaseDirKey('right');
     });
 
-    // 左拇指無縫滑動移欄控制區 (按住左半=向內欄，右半=向外疊，拇指左右滑動即時切換方向毋須抬指！)
+    // 左拇指無縫滑動移欄控制區 (FPV：左半=向外疊、右半=向內欄；橫向視角：左半=向內欄、右半=向外疊，拇指左右滑動即時切換！)
     const steerRocker = $('steer-rocker');
     if (steerRocker) {
       let steerPointerId = null;
@@ -3297,8 +3328,13 @@
         if (!state.engine) return;
         const rect = steerRocker.getBoundingClientRect();
         const isLeftHalf = (clientX - rect.left) < rect.width * 0.5;
-        state.engine.input.up = isLeftHalf;
-        state.engine.input.down = !isLeftHalf;
+        if (state.jockeyViewMode === 'fpv') {
+          state.engine.input.down = isLeftHalf;
+          state.engine.input.up = !isLeftHalf;
+        } else {
+          state.engine.input.up = isLeftHalf;
+          state.engine.input.down = !isLeftHalf;
+        }
         $('pad-inner').classList.toggle('active', isLeftHalf);
         $('pad-outer').classList.toggle('active', !isLeftHalf);
         if (isMpGuest()) HKMultiplayer.sendGuestInput(state.engine.input);

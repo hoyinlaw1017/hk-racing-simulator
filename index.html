@@ -6,7 +6,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="theme-color" content="#062b21" />
   <title>香江駿馬｜香港賽馬模擬遊戲 (騎師模式 & 公眾下注)</title>
-  <link rel="stylesheet" href="css/style.css?v=15" />
+  <link rel="stylesheet" href="css/style.css?v=16" />
 </head>
 <body>
   <!-- 頂部導覽列 -->
@@ -440,13 +440,13 @@
             <!-- 左手移欄滑動雙鍵 + 右手超大打鞭鍵 -->
             <div class="thumb-action-row">
               <div class="steer-rocker" id="steer-rocker">
-                <button type="button" class="steer-btn" id="pad-inner" title="貼近內欄慳位 (← / A)">
+                <button type="button" class="steer-btn" id="pad-inner" title="移出外疊望空 (← / A)">
                   <span class="steer-arrow">◀</span>
-                  <span class="steer-lbl" id="lbl-pad-inner">向內欄</span>
+                  <span class="steer-lbl" id="lbl-pad-inner">向外疊</span>
                 </button>
-                <button type="button" class="steer-btn" id="pad-outer" title="移出外疊望空 (→ / D)">
+                <button type="button" class="steer-btn" id="pad-outer" title="貼近內欄慳位 (→ / D)">
                   <span class="steer-arrow">▶</span>
-                  <span class="steer-lbl" id="lbl-pad-outer">向外疊</span>
+                  <span class="steer-lbl" id="lbl-pad-outer">向內欄</span>
                 </button>
               </div>
 
@@ -785,14 +785,14 @@
 
   <!-- 載入 MQTT.js (WSS 跨網絡實時聯機，免 NAT/防火牆阻擋) 與遊戲模組 -->
   <script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js" onerror="var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js';document.head.appendChild(s);"></script>
-  <script src="js/data.js?v=15"></script>
-  <script src="js/audio.js?v=15"></script>
-  <script src="js/commentary.js?v=15"></script>
-  <script src="js/betting.js?v=15"></script>
-  <script src="js/engine.js?v=15"></script>
-  <script src="js/renderer.js?v=15"></script>
-  <script src="js/replay.js?v=15"></script>
-  <script src="js/multiplayer.js?v=15"></script>
-  <script src="js/app.js?v=15"></script>
+  <script src="js/data.js?v=16"></script>
+  <script src="js/audio.js?v=16"></script>
+  <script src="js/commentary.js?v=16"></script>
+  <script src="js/betting.js?v=16"></script>
+  <script src="js/engine.js?v=16"></script>
+  <script src="js/renderer.js?v=16"></script>
+  <script src="js/replay.js?v=16"></script>
+  <script src="js/multiplayer.js?v=16"></script>
+  <script src="js/app.js?v=16"></script>
 </body>
 </html>

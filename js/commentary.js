@@ -355,7 +355,7 @@ const HKCommentary = (() => {
       } else if (highlightRunner && highlightRunner.rank > 3) {
         const h = highlightRunner.horse;
         const posText = highlightRunner.isPlayer ? '你嘅座騎' : '你捧場嘅';
-        const laneText = highlightRunner.lane < 1.5 ? '守住內欄慳位' : highlightRunner.lane > 4.2 ? '走外疊望空' : '留守中檔等待機會';
+        const laneText = highlightRunner.lane < 1.65 ? '守住內欄慳位' : highlightRunner.lane > 4.1 ? '走外疊望空' : '留守中檔等待機會';
         line += `${posText}${h.number}號${h.name}暫列第${highlightRunner.rank}位，${laneText}！`;
       } else if (highlightRunner && highlightRunner.rank <= 3) {
         const h = highlightRunner.horse;

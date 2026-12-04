@@ -522,6 +522,9 @@ const HKRaceEngine = (() => {
         r.isDrafting = traffic.drafting;
         r.isBoxed = traffic.boxed;
 
+        const kickZone = Math.round(Math.max(260, Math.min(650, dist * 0.285)));
+        const inStraightKickZone = remaining <= kickZone + 25;
+
         // 玩家操控 (支援單人或聯機多位人類騎師) vs AI 操控
         let effort = 0.90;
         const humanCtrl = r.humanPlayerId ? this.controllers[r.humanPlayerId] : null;
@@ -532,14 +535,18 @@ const HKRaceEngine = (() => {
           if (inp.down) r.lane = Math.min(NUM_LANES - 0.85, r.lane + laneSpeed * clampedDt);
           r.targetLane = r.lane;
 
-          // 玩家三段步速：留力(0.885)能貼緊馬群不致脫節，順跑(0.935)穩健，推騎(1.015)直路強勢推進！
-          if (inp.hold) effort = 0.885;
-          else if (inp.urge) effort = 1.015;
-          else effort = 0.935;
+          // 玩家三段步速：留力(0.885)可貼群回補體力，順跑(0.935)穩健，直路留夠氣全力推騎可達 1.038 匹配後上強襲！
+          if (inp.hold) {
+            effort = 0.885;
+          } else if (inp.urge) {
+            effort = (inStraightKickZone && (r.stamina / r.maxStamina) > 0.25) ? 1.038 : 1.015;
+          } else {
+            effort = 0.935;
+          }
 
           if (r.isDrafting) humanCtrl.stats.draftSeconds += clampedDt;
           if (r.isBoxed) humanCtrl.stats.boxedSeconds += clampedDt;
-          if (r.lane < 1.3) humanCtrl.stats.innerRailSeconds += clampedDt;
+          if (r.lane < 1.65) humanCtrl.stats.innerRailSeconds += clampedDt;
 
           if (r.isPlayer && r.isBoxed && this.milestones.boxedWarnTimer <= 0 && remaining < 600) {
             this.milestones.boxedWarnTimer = 5.5;
@@ -562,8 +569,6 @@ const HKRaceEngine = (() => {
         }
 
         // 跑法天然優勢 (經多輪 240–300 場實測平衡：四種跑法勝率約各 25%，且跑姿 100% 符合標示！)
-        const kickZone = Math.round(Math.max(260, Math.min(650, dist * 0.285)));
-        const inStraightKickZone = remaining <= kickZone + 25;
         let styleBonus = 1.0;
         if (progress < 0.32) {
           if (r.horse.style.id === 'front') styleBonus = 1.022;
@@ -574,16 +579,16 @@ const HKRaceEngine = (() => {
           else if (r.horse.style.id === 'stalker') styleBonus = 1.013;
         }
 
-        // 彎位蝕位 (外疊比內欄多走彎路)
+        // 彎位蝕位 (外疊比內欄多走彎路；lane=0 內欄零蝕位，lane=6 外疊最多蝕位)
         const bendPenalty = inBend ? (1 - (r.lane / NUM_LANES) * 0.042 * (0.6 + this.race.venue.turnTightness)) : 1.0;
 
-        // 精準平衡體力消耗：早中段留力遮擋能有效儲力，放頭馬亦具足夠耐力堅持至終點
+        // 精準平衡體力消耗：早中段收韁留力配遮擋可加速回補體力，直路餘力爆發更顯著
         let drainRate = 0;
         if (effort > 0.895) {
           drainRate = Math.pow((effort - 0.875) * 10, 1.25) * 2.95;
           if (!r.isDrafting) drainRate *= 1.12; // 無遮擋頂風額外消耗 12%
         } else {
-          drainRate = -1.8;
+          drainRate = r.isDrafting ? -2.6 : -1.8; // 收韁留力回補體力，有遮擋時回復更明顯！
         }
         if (r.isDrafting && drainRate > 0) {
           drainRate *= 0.70; // 遮擋省力 30%

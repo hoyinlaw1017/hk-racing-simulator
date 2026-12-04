@@ -323,11 +323,12 @@ const HKRaceRenderer = (() => {
       const camHeight = 3.15; // 第三人稱高視角，視野更開闊！
       const laneSpacingWorld = 1.95;
 
+      // 3D 投影 (香港右轉賽道：右邊=+X 為內欄 lane=0，左邊=-X 為外疊 lane=6)
       const project = (worldLane, dz) => {
         const zEff = Math.max(0.4, dz);
         const scale = focal / (zEff + 2.4);
         const bendShift = this.fpvCurve * (zEff * zEff) * 0.010;
-        const x = vpX + (worldLane - camLane) * laneSpacingWorld * scale + bendShift;
+        const x = vpX + (camLane - worldLane) * laneSpacingWorld * scale + bendShift;
         const y = horizonY + camHeight * scale;
         return { x, y, scale };
       };
@@ -335,9 +336,9 @@ const HKRaceRenderer = (() => {
       // 1. 遠景天空與香港地平線
       this._drawFpvSkyAndHorizon(ctx, W, H, horizonY, venue, engine);
 
-      // 2. 透視賽道地面切片
-      const leftEdgeLane = -0.55;
-      const rightEdgeLane = HKRaceEngine.NUM_LANES - 0.45;
+      // 2. 透視賽道地面切片 (左=外欄 outer, 右=內欄 inner)
+      const leftEdgeLane = HKRaceEngine.NUM_LANES - 0.45;
+      const rightEdgeLane = -0.55;
       const isDirt = venue.surface === 'dirt';
 
       ctx.fillStyle = isDirt ? '#9a6b3b' : (venue.isNight ? '#0e4224' : '#165a31');
@@ -515,7 +516,8 @@ const HKRaceRenderer = (() => {
       const targetCurve = inBend ? (0.45 + venue.turnTightness * 0.65) : 0;
       this.fpvCurve += (targetCurve - this.fpvCurve) * 0.05;
 
-      const targetRoll = engine.input.up ? -0.045 : engine.input.down ? 0.045 : 0;
+      // 右轉賽道：向內欄(up) = 向右微傾(+0.045)，向外疊(down) = 向左微傾(-0.045)
+      const targetRoll = engine.input.up ? 0.045 : engine.input.down ? -0.045 : 0;
       this.fpvRoll += (targetRoll - this.fpvRoll) * 0.14;
 
       // 開閘門展開動畫進度 (0=緊閉, 1=全開)
@@ -538,12 +540,12 @@ const HKRaceRenderer = (() => {
       const camLane = player.lane;
       const camZ = player.x;
 
-      // 3D 投影公式：將 (世界跑道線, 前方距離dz) 轉為螢幕座標
+      // 3D 投影公式：將 (世界跑道線, 前方距離dz) 轉為螢幕座標 (香港右轉賽道：右=內欄 lane=0，左=外欄 lane=6)
       const project = (worldLane, dz) => {
         const zEff = Math.max(0.35, dz);
         const scale = focal / (zEff + 2.3);
         const bendShift = this.fpvCurve * (zEff * zEff) * 0.011;
-        const x = vpX + (worldLane - camLane) * laneSpacingWorld * scale + bendShift;
+        const x = vpX + (camLane - worldLane) * laneSpacingWorld * scale + bendShift;
         const y = horizonY + camHeight * scale;
         return { x, y, scale };
       };
@@ -557,9 +559,9 @@ const HKRaceRenderer = (() => {
       // 1. 遠景天空、香港高樓/山巒、看台
       this._drawFpvSkyAndHorizon(ctx, W, H, horizonY, venue, engine);
 
-      // 2. 透視賽道地面切片 (由遠至近，剪草紋/泥地紋高速迎面掠過)
-      const leftEdgeLane = -0.55;
-      const rightEdgeLane = HKRaceEngine.NUM_LANES - 0.45;
+      // 2. 透視賽道地面切片 (左=外欄 outer, 右=內欄 inner，剪草紋/泥地紋高速迎面掠過)
+      const leftEdgeLane = HKRaceEngine.NUM_LANES - 0.45;
+      const rightEdgeLane = -0.55;
       const isDirt = venue.surface === 'dirt';
 
       // 先鋪底草/泥色
@@ -642,7 +644,7 @@ const HKRaceRenderer = (() => {
       }
       ctx.setLineDash([]);
 
-      // 4. 左右兩側 3D 白色護欄 (左=內欄慳位, 右=外疊望空)
+      // 4. 左右兩側 3D 護欄 (左=外疊外欄, 右=純白內欄慳位)
       this._drawFpvRails(ctx, project, camZ, leftEdgeLane, rightEdgeLane, venue.isNight);
 
       // 5. 距離柱 (200m/400m/600m...) 與 終點拱門凱旋柱
@@ -760,51 +762,73 @@ const HKRaceRenderer = (() => {
         ctx.closePath();
         ctx.fill();
 
-        // 遠處沙田馬場綠頂大看台剪影
+        // 遠處沙田馬場綠頂大看台剪影 (位於外欄左側，貼合香港右轉直路實景)
         ctx.fillStyle = '#e2e8f0';
-        ctx.fillRect(W * 0.62 + shiftX * 0.5, horizonY - 26, W * 0.42, 26);
+        ctx.fillRect(-W * 0.04 + shiftX * 0.5, horizonY - 26, W * 0.42, 26);
         ctx.fillStyle = '#0c4a38';
-        ctx.fillRect(W * 0.60 + shiftX * 0.5, horizonY - 33, W * 0.46, 8);
+        ctx.fillRect(-W * 0.06 + shiftX * 0.5, horizonY - 33, W * 0.46, 8);
       }
     }
 
     _drawFpvRails(ctx, project, camZ, leftLane, rightLane, isNight) {
-      const railColor = isNight ? '#e2e8f0' : '#ffffff';
       const postSpacing = 6; // 每 6 米一支護欄柱
       const firstPostZ = Math.ceil(camZ / postSpacing) * postSpacing;
 
+      // sideIdx === 0: leftLane (外欄，銀灰配金邊防撞欄); sideIdx === 1: rightLane (內欄，純白賽馬會跑道內欄)
       [leftLane, rightLane].forEach((edgeLane, sideIdx) => {
-        // 連續白欄頂部橫桿
+        const isInnerRail = sideIdx === 1;
+        const railColor = isInnerRail
+          ? (isNight ? '#f8fafc' : '#ffffff')
+          : (isNight ? '#94a3b8' : '#cbd5e1');
+        const postColor = isInnerRail
+          ? (isNight ? '#e2e8f0' : '#ffffff')
+          : '#64748b';
+
+        // 護欄頂部橫桿
         ctx.strokeStyle = railColor;
-        ctx.lineWidth = 3.2;
+        ctx.lineWidth = isInnerRail ? 3.8 : 2.8;
         ctx.beginPath();
         for (let dz = 1.0; dz <= 125; dz += (dz < 18 ? 1.5 : 6)) {
           const p = project(edgeLane, dz);
-          const railH = p.scale * 0.92;
+          const railH = p.scale * (isInnerRail ? 0.94 : 0.88);
           if (dz === 1.0) ctx.moveTo(p.x, p.y - railH);
           else ctx.lineTo(p.x, p.y - railH);
         }
         ctx.stroke();
+
+        // 外欄頂部加上淡金色外圍欄標示線，令玩家一眼分清左外欄 / 右內欄！
+        if (!isInnerRail) {
+          ctx.strokeStyle = 'rgba(212, 175, 55, 0.72)';
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          for (let dz = 1.0; dz <= 115; dz += (dz < 18 ? 2 : 7)) {
+            const p = project(edgeLane, dz);
+            const railH = p.scale * 0.62;
+            if (dz === 1.0) ctx.moveTo(p.x, p.y - railH);
+            else ctx.lineTo(p.x, p.y - railH);
+          }
+          ctx.stroke();
+        }
 
         // 護欄支柱 (由遠至近)
         for (let z = firstPostZ + 114; z >= firstPostZ; z -= postSpacing) {
           const dz = z - camZ;
           if (dz < 0.8 || dz > 120) continue;
           const p = project(edgeLane, dz);
-          const postH = p.scale * 0.95;
-          const postW = Math.max(1.5, p.scale * 0.085);
-          ctx.fillStyle = railColor;
+          const postH = p.scale * (isInnerRail ? 0.96 : 0.90);
+          const postW = Math.max(1.5, p.scale * (isInnerRail ? 0.095 : 0.075));
+          ctx.fillStyle = postColor;
           ctx.fillRect(p.x - postW * 0.5, p.y - postH, postW, postH);
         }
       });
     }
 
     _drawFpvMarkersAndFinish(ctx, project, camZ, dist, leftLane, rightLane) {
-      // 距離柱 (每 200 米，豎立在內欄左側)
+      // 距離柱 (每 200 米，豎立在右側內欄草坪內場側，貼合香港右轉馬場！)
       for (let m = 200; m < dist; m += 200) {
         const dz = m - camZ;
         if (dz < 1.2 || dz > 130) continue;
-        const p = project(leftLane - 0.35, dz);
+        const p = project(rightLane - 0.35, dz);
         const poleH = p.scale * 2.1;
         const boardW = p.scale * 1.1;
         const boardH = p.scale * 0.52;
@@ -822,11 +846,11 @@ const HKRaceRenderer = (() => {
         }
       }
 
-      // 終點凱旋門與紅金大柱
+      // 終點凱旋門與紅金大柱 (leftLane 在左外側、rightLane 在右內側，確保 pL.x < pR.x)
       const fDz = dist - camZ;
       if (fDz > 0.7 && fDz < 145) {
-        const pL = project(leftLane - 0.25, fDz);
-        const pR = project(rightLane + 0.25, fDz);
+        const pL = project(leftLane + 0.25, fDz);
+        const pR = project(rightLane - 0.25, fDz);
         const archH = pL.scale * 3.8;
         const pillarW = Math.max(3, pL.scale * 0.26);
 
@@ -1200,12 +1224,12 @@ const HKRaceRenderer = (() => {
         ctx.fillText('⚠️ 前方受阻！按 ◀ / ▶ 移線望空', W * 0.5, 73);
       }
 
-      // 4. 側翼對手逼近指示器 (盲點提醒，令第一人稱有完整周圍空間感)
+      // 4. 側翼對手逼近指示器 (盲點提醒：右轉賽道下，更大 lane 在左側外疊，更小 lane 在右側內欄！)
       for (const r of engine.runners) {
         if (r.isPlayer || r.finished) continue;
         const dz = r.x - player.x;
         if (dz >= -3.8 && dz <= 1.2) {
-          const isLeft = r.lane < player.lane;
+          const isLeft = r.lane > player.lane;
           const bx = isLeft ? 14 : W - 122;
           const by = H * 0.58 + (dz * -14);
           ctx.fillStyle = 'rgba(15, 23, 42, 0.84)';
@@ -1217,11 +1241,11 @@ const HKRaceRenderer = (() => {
           ctx.fillStyle = '#fef3c7';
           ctx.font = 'bold 11px sans-serif';
           ctx.textAlign = 'center';
-          ctx.fillText(isLeft ? `◀ ${r.horse.number}號 內側逼近` : `${r.horse.number}號 外側逼近 ▶`, bx + 54, by + 16);
+          ctx.fillText(isLeft ? `◀ ${r.horse.number}號 外側逼近` : `${r.horse.number}號 內側逼近 ▶`, bx + 54, by + 16);
         }
       }
 
-      // 5. 左上角：第一人稱視角徽章 + 內/外欄方向羅盤 (手機窄屏自動精簡避免與小地圖重疊)
+      // 5. 左上角：第一人稱視角徽章 + 內/外欄方向羅盤 (香港右轉賽道：左=外疊、右=內欄！)
       const isNarrow = W < 520;
       const badgeW = isNarrow ? 148 : 205;
       const badgeH = isNarrow ? 34 : 42;
@@ -1237,8 +1261,8 @@ const HKRaceRenderer = (() => {
       ctx.fillText(isNarrow ? '👁️ 第一人稱視角' : '👁️ 騎師第一人稱視角 [按 V 切換]', 18, isNarrow ? 23 : 26);
       ctx.fillStyle = '#cbd5e1';
       ctx.font = `${isNarrow ? 9 : 10}px sans-serif`;
-      const laneDesc = player.lane < 1.3 ? '內欄慳位' : player.lane > 4.6 ? '大外疊望空' : `第 ${Math.round(player.lane) + 1} 疊`;
-      ctx.fillText(isNarrow ? `◀ 內 ｜ ${laneDesc} ｜ 外 ▶` : `◀ 內欄 ｜ ${laneDesc} ｜ 外疊 ▶`, 18, isNarrow ? 37 : 42);
+      const laneDesc = player.lane < 1.65 ? '內欄慳位' : player.lane > 4.1 ? '大外疊望空' : `第 ${Math.round(player.lane) + 1} 疊`;
+      ctx.fillText(isNarrow ? `◀ 外 ｜ ${laneDesc} ｜ 內 ▶` : `◀ 外疊 ｜ ${laneDesc} ｜ 內欄 ▶`, 18, isNarrow ? 37 : 42);
 
       ctx.restore();
     }
