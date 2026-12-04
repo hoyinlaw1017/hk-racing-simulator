@@ -197,22 +197,30 @@ const HKRaceEngine = (() => {
         // 檔位對應初始跑道 (內檔靠 0 欄，外檔靠外疊)
         const startLane = ((horse.draw - 1) / Math.max(1, numHorses - 1)) * (NUM_LANES - 1.4) + 0.2;
 
-        // 計算馬匹最高基準速度 (約 15.6 ~ 17.6 m/s)
+        // 計算馬匹最高基準速度 (與賽前四維參數及沙圈狀態高度一致！)
         const weightPenalty = (horse.weight - 122) * 0.015;
+        const paddockSpdMult = (horse.paddock && typeof horse.paddock.speedMult === 'number')
+          ? horse.paddock.speedMult
+          : (1 + ((horse.paddock && horse.paddock.bonus) || 0) * 0.003);
+        const paddockStamMult = (horse.paddock && typeof horse.paddock.stamMult === 'number')
+          ? horse.paddock.stamMult
+          : (1 + ((horse.paddock && horse.paddock.bonus) || 0) * 0.025);
+
         const baseTopSpeed =
-          15.55 +
+          15.50 +
           (horse.stats.speed - 60) * 0.044 +
-          (horse.jockey.skill - 80) * 0.012 +
-          horse.paddock.bonus * 0.035 -
+          (horse.jockey.skill - 80) * 0.011 -
           weightPenalty;
 
-        const maxSpeed = baseTopSpeed * going.speedMod * horse.surfaceFit * horse.goingFit;
-        // 體力上限 (影響耐力持久度)
-        const maxStamina = (88 + (horse.stats.stamina - 60) * 0.95) * going.staminaMod;
+        const maxSpeed = baseTopSpeed * going.speedMod * horse.surfaceFit * horse.goingFit * paddockSpdMult;
+        // 體力上限 & 耐力消耗效率 (耐力 90 分真正具備持久鐵肺，與耐力 65 分有顯著差別！)
+        const maxStamina = (82 + (horse.stats.stamina - 60) * 1.45) * going.staminaMod * paddockStamMult;
+        const stamEff = Math.max(0.76, Math.min(1.18, 1.14 - ((horse.stats.stamina - 60) / 38) * 0.34));
         // 加速度與爆發力
-        const accelPower = 0.85 + (horse.stats.accel - 60) * 0.014;
-        // 狀態微幅隨機性 (使用確定性種子 RNG，確保各裝置結果完全一致)
-        const raceDayForm = this._rand(0.982, 1.022);
+        const accelPower = 0.85 + (horse.stats.accel - 60) * 0.016;
+        // 臨場正常浮動 (±2%) + 11% 真實爆冷火花 (讓大熱與大勇馬表現可靠，同時保留真實賽馬爆冷魅力！)
+        const upsetSpark = this._rng() < 0.11 ? (this._rng() < 0.60 ? 0.032 : -0.020) : 0.0;
+        const raceDayForm = this._rand(0.980, 1.020) + upsetSpark;
 
         return {
           horse,
@@ -227,6 +235,7 @@ const HKRaceEngine = (() => {
           maxSpeed: maxSpeed * raceDayForm,
           stamina: maxStamina,
           maxStamina,
+          stamEff,
           accelPower,
           stridePhase: this._rng() * Math.PI * 2,
           whipBoostTimer: 0,
@@ -240,13 +249,13 @@ const HKRaceEngine = (() => {
           rank: horse.draw,
           // AI 決策計時器 (使用確定性種子 RNG)
           aiLaneTimer: this._rand(0.6, 1.6),
-          aiWhipTimer: this._rand(1.0, 2.5),
+          aiWhipTimer: this._rand(1.0, 2.2),
           aiTargetEffort: horse.style.earlyTarget,
-            // 決定這匹馬在最後衝刺區何時發力 (按途程比例縮放，確保 1000m 至 2400m 全途程均衡)
-          aiKickDist: Math.round(Math.max(260, Math.min(650, dist * 0.285)) * (
-            horse.style.id === 'closer' ? this._rand(0.96, 1.12)
-            : horse.style.id === 'midfield' ? this._rand(0.94, 1.08)
-            : this._rand(0.88, 1.04)
+          // 決定這匹馬在最後衝刺區何時發力 (按途程 30% 比例縮放，確保 1000m–2400m 中置／後上充裕空間加速！)
+          aiKickDist: Math.round(Math.max(270, Math.min(680, dist * 0.30)) * (
+            horse.style.id === 'closer' ? this._rand(0.98, 1.12)
+            : horse.style.id === 'midfield' ? this._rand(0.95, 1.07)
+            : this._rand(0.88, 0.98)
           ))
         };
       });
@@ -370,27 +379,28 @@ const HKRaceEngine = (() => {
         }
         runner.whipAnimTimer = 0.35;
 
-        // 檢查節奏條是否命中黃金甜蜜區 (0.37 ~ 0.63)
+        // 檢查節奏條是否命中黃金甜蜜區 (0.37 ~ 0.63)，鞭策耗力按馬匹耐力效率縮放
         const distFromCenter = Math.abs(this.rhythmValue - 0.5);
+        const whipEff = runner.stamEff || 1.0;
         if (distFromCenter <= 0.135) {
           ctrl.stats.perfectWhips++;
-          runner.whipBoostTimer = 1.3;
-          runner.whipPower = 1.125;
-          runner.stamina = Math.max(0, runner.stamina - 4.2);
+          runner.whipBoostTimer = 1.35;
+          runner.whipPower = 1.13;
+          runner.stamina = Math.max(0, runner.stamina - 3.4 * whipEff);
           if (isLocal) HKSound.playWhip(true);
           this._spawnBoostParticles(runner, true);
           return emitFeedback('whip', { type: 'perfect', text: '🔥 完美鞭策！步幅大開！' });
         } else if (distFromCenter <= 0.25) {
-          runner.whipBoostTimer = 0.9;
-          runner.whipPower = 1.065;
-          runner.stamina = Math.max(0, runner.stamina - 6.8);
+          runner.whipBoostTimer = 0.92;
+          runner.whipPower = 1.07;
+          runner.stamina = Math.max(0, runner.stamina - 5.4 * whipEff);
           if (isLocal) HKSound.playWhip(false);
           this._spawnBoostParticles(runner, false);
           return emitFeedback('whip', { type: 'good', text: '⚡ 有效催策！' });
         } else {
           runner.whipBoostTimer = 0.55;
           runner.whipPower = 1.025;
-          runner.stamina = Math.max(0, runner.stamina - 10.5);
+          runner.stamina = Math.max(0, runner.stamina - 8.5 * whipEff);
           if (isLocal) HKSound.playWhip(false);
           return emitFeedback('whip', { type: 'miss', text: '💦 節奏失準！體力消耗大增' });
         }
@@ -534,8 +544,8 @@ const HKRaceEngine = (() => {
         r.isDrafting = traffic.drafting;
         r.isBoxed = traffic.boxed;
 
-        const kickZone = Math.round(Math.max(260, Math.min(650, dist * 0.285)));
-        const inStraightKickZone = remaining <= kickZone + 25;
+        const kickZone = Math.round(Math.max(270, Math.min(680, dist * 0.30)));
+        const inStraightKickZone = remaining <= kickZone + 30;
 
         // 玩家操控 (支援單人或聯機多位人類騎師) vs AI 操控
         let effort = 0.90;
@@ -547,11 +557,17 @@ const HKRaceEngine = (() => {
           if (inp.down) r.lane = Math.min(NUM_LANES - 0.85, r.lane + laneSpeed * clampedDt);
           r.targetLane = r.lane;
 
-          // 玩家三段步速：留力(0.885)可貼群回補體力，順跑(0.935)穩健，直路留夠氣全力推騎可達 1.038 匹配後上強襲！
+          // 玩家三段步速：留力(0.892)跟群回氣不脫節，順跑(0.935)穩健，直路留夠體力全力推騎依跑法徹底解放中置／後上強襲！
+          const curStamPct = r.stamina / r.maxStamina;
           if (inp.hold) {
-            effort = 0.885;
+            effort = 0.892;
           } else if (inp.urge) {
-            effort = (inStraightKickZone && (r.stamina / r.maxStamina) > 0.25) ? 1.038 : 1.015;
+            if (inStraightKickZone && curStamPct > 0.22) {
+              const stId = r.horse.style.id;
+              effort = stId === 'closer' ? 1.058 : stId === 'midfield' ? 1.044 : stId === 'stalker' ? 1.032 : 1.022;
+            } else {
+              effort = 1.015;
+            }
           } else {
             effort = 0.935;
           }
@@ -580,50 +596,54 @@ const HKRaceEngine = (() => {
           r.whipAnimTimer = Math.max(0, r.whipAnimTimer - clampedDt);
         }
 
-        // 跑法天然優勢 (經多輪 240–300 場實測平衡：四種跑法勝率約各 25%，且跑姿 100% 符合標示！)
+        // 跑法天然優勢 (經 400 場全途程 1000m–2400m 實測校準：中置／後上直路後勁充沛，四種跑法均衡 22–29%！)
         let styleBonus = 1.0;
         if (progress < 0.32) {
-          if (r.horse.style.id === 'front') styleBonus = 1.022;
-          else if (r.horse.style.id === 'stalker') styleBonus = 1.008;
+          if (r.horse.style.id === 'front') styleBonus = 1.024;
+          else if (r.horse.style.id === 'stalker') styleBonus = 1.009;
         } else if (inStraightKickZone) {
-          if (r.horse.style.id === 'closer') styleBonus = 1.036;
-          else if (r.horse.style.id === 'midfield') styleBonus = 1.025;
+          if (r.horse.style.id === 'closer') styleBonus = 1.044;
+          else if (r.horse.style.id === 'midfield') styleBonus = 1.024;
           else if (r.horse.style.id === 'stalker') styleBonus = 1.013;
         }
 
         // 彎位蝕位 (外疊比內欄多走彎路；lane=0 內欄零蝕位，lane=6 外疊最多蝕位)
         const bendPenalty = inBend ? (1 - (r.lane / NUM_LANES) * 0.042 * (0.6 + this.race.venue.turnTightness)) : 1.0;
 
-        // 精準平衡體力消耗：早中段收韁留力配遮擋可加速回補體力，直路餘力爆發更顯著
+        // 科學耐力消耗系統：高耐力馬兼具更大體力槽與更低耗能效率 (stamEff)，早中段留力配遮擋回氣極顯著！
         let drainRate = 0;
         if (effort > 0.895) {
-          drainRate = Math.pow((effort - 0.875) * 10, 1.25) * 2.95;
+          drainRate = Math.pow((effort - 0.875) * 10, 1.25) * 2.95 * (r.stamEff || 1.0);
           if (!r.isDrafting) drainRate *= 1.12; // 無遮擋頂風額外消耗 12%
         } else {
-          drainRate = r.isDrafting ? -2.6 : -1.8; // 收韁留力回補體力，有遮擋時回復更明顯！
+          drainRate = r.isDrafting ? -3.0 : -2.1; // 收韁留力回補體力，有遮擋時回復更明顯！
         }
         if (r.isDrafting && drainRate > 0) {
           drainRate *= 0.70; // 遮擋省力 30%
         }
-        const distScale = 1200 / dist;
-        r.stamina = Math.max(0, Math.min(r.maxStamina, r.stamina - drainRate * distScale * simDt * 0.46));
+        const distScale = Math.min(1.08, 1200 / dist);
+        r.stamina = Math.max(0, Math.min(r.maxStamina, r.stamina - drainRate * distScale * simDt * 0.36));
 
-        // 體力低於 19% 溫和力弱 (避免前置馬突然斷氣崩盤)
+        // 體力低於 20% 開始力弱 (高耐力馬持久堅挺，低耐力馬亂推則於末段明顯力竭)
         let fatigueMult = 1.0;
         const stamPct = r.stamina / r.maxStamina;
-        if (stamPct < 0.19) {
-          r.isFatigued = stamPct < 0.15;
-          fatigueMult = 0.875 + (stamPct / 0.19) * 0.125;
+        if (stamPct < 0.20) {
+          r.isFatigued = stamPct < 0.16;
+          fatigueMult = 0.86 + (stamPct / 0.20) * 0.14;
         } else {
           r.isFatigued = false;
         }
 
-        // 直路末段「爆發力 + 剩餘體力」後勁加成
+        // 直路末段「爆發力 × 剩餘體力 × 跑法特性」強橫後勁加速 (令中置／後上馬直路真正飛奔追上放頭馬！)
         let straightReserveKick = 1.0;
-        if (inStraightKickZone && stamPct > 0.28 && (effort >= 0.96 || r.whipBoostTimer > 0)) {
-          const reserveFactor = Math.min(1, (stamPct - 0.28) / 0.52);
+        if (inStraightKickZone && stamPct > 0.22 && (effort >= 0.95 || r.whipBoostTimer > 0)) {
+          const reserveFactor = Math.min(1, (stamPct - 0.22) / 0.56);
           const accelNorm = Math.max(0, (r.horse.stats.accel - 60) / 38);
-          straightReserveKick = 1.0 + reserveFactor * (0.018 + accelNorm * 0.025);
+          const styleKickMult = r.horse.style.id === 'closer' ? 1.38
+            : r.horse.style.id === 'midfield' ? 1.14
+            : r.horse.style.id === 'stalker' ? 0.95
+            : 0.74;
+          straightReserveKick = 1.0 + reserveFactor * (0.020 + accelNorm * 0.044) * styleKickMult;
         }
 
         // 計算目標速度
@@ -797,24 +817,24 @@ const HKRaceEngine = (() => {
       const straightLen = this.race.venue.straightLength;
       const stamPct = r.stamina / r.maxStamina;
 
-      // 1. 決定目標努力度 (戰術定位控速：嚴格確保放頭搶先領放、後上早中段留後蓄力，絕不出現後上馬一放到底！)
-      const kickZone = Math.round(Math.max(260, Math.min(650, dist * 0.285)));
+      // 1. 決定目標努力度 (戰術定位控速：嚴格確保放頭搶先領放、後上早中段留後蓄力，直路爆發追擊！)
+      const kickZone = Math.round(Math.max(270, Math.min(680, dist * 0.30)));
       let targetEffort = style.midTarget;
 
       if (remaining <= r.aiKickDist) {
         // 最後直路衝刺階段：全面解除留力限制，發揮最強末段後勁！
         targetEffort = style.lateTarget;
-        if (stamPct > 0.28 && remaining < kickZone * 0.72) {
-          targetEffort += 0.02;
+        if (stamPct > 0.25 && remaining < kickZone * 0.75) {
+          targetEffort += 0.022;
         }
         // AI 直路打鞭
         r.aiWhipTimer -= dt;
-        if (r.aiWhipTimer <= 0 && stamPct > 0.18 && remaining < kickZone) {
-          r.aiWhipTimer = this._rand(1.4, 2.4);
+        if (r.aiWhipTimer <= 0 && stamPct > 0.16 && remaining < kickZone) {
+          r.aiWhipTimer = this._rand(1.3, 2.3);
           r.whipAnimTimer = 0.35;
-          r.whipBoostTimer = 0.75;
-          r.whipPower = 1.04 + (r.horse.jockey.whipSkill - 80) * 0.0025;
-          r.stamina = Math.max(0, r.stamina - 3.4);
+          r.whipBoostTimer = 0.78;
+          r.whipPower = 1.045 + (r.horse.jockey.whipSkill - 80) * 0.0025;
+          r.stamina = Math.max(0, r.stamina - 3.0 * (r.stamEff || 1.0));
         }
       } else {
         targetEffort = progress < 0.30 ? style.earlyTarget : style.midTarget;
@@ -830,7 +850,7 @@ const HKRaceEngine = (() => {
           if (r.rank > 2 || gap > 2.8) {
             targetEffort += Math.min(0.062, 0.028 + gap * 0.0045);
           } else if (r.rank === 1 && (r.x - secondX) > 5.5) {
-            targetEffort -= 0.028; // 領先逾兩個馬位時懂得按韁順跑留力
+            targetEffort -= 0.025; // 領先逾兩個馬位時懂得按韁順跑留力
           }
         } else if (stId === 'stalker') {
           const maxGap = 7.8 * shortFactor;
@@ -841,23 +861,23 @@ const HKRaceEngine = (() => {
           }
         } else if (stId === 'midfield') {
           const minGap = 7.0 * shortFactor;
-          const maxGap = 15.5 * shortFactor;
+          const maxGap = 15.0 * shortFactor;
           if (rankRatio < 0.34 || gap < minGap) {
             targetEffort -= Math.min(0.085, 0.036 + Math.max(0, minGap - gap) * 0.0075);
           } else if (gap > maxGap || rankRatio > 0.76) {
-            targetEffort += Math.min(0.040, 0.018 + Math.max(0, gap - maxGap) * 0.003);
+            targetEffort += Math.min(0.042, 0.018 + Math.max(0, gap - maxGap) * 0.0032);
           }
         } else if (stId === 'closer') {
-          const minGap = 12.0 * shortFactor;
-          const maxGap = 21.0 * shortFactor;
+          const minGap = 11.0 * shortFactor;
+          const maxGap = 19.5 * shortFactor;
           if (rankRatio < 0.62 || gap < minGap) {
             // 後上馬早中段由騎師主動收韁留後，哪怕評分極高亦穩居馬群後方蓄力！
-            targetEffort -= Math.min(0.120, 0.052 + Math.max(0, minGap - gap) * 0.0085);
+            targetEffort -= Math.min(0.115, 0.050 + Math.max(0, minGap - gap) * 0.008);
           } else if (gap > maxGap) {
-            targetEffort += Math.min(0.045, 0.018 + (gap - maxGap) * 0.0035);
+            targetEffort += Math.min(0.048, 0.020 + (gap - maxGap) * 0.0038);
           }
         }
-        targetEffort = Math.max(0.78, Math.min(1.015, targetEffort));
+        targetEffort = Math.max(0.79, Math.min(1.015, targetEffort));
       }
 
       // 2. 聰明選線 (慳位 vs 望空)

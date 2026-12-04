@@ -1003,10 +1003,17 @@
     $('insp-sub').textContent = `評分 ${h.rating} ｜ 負磅 ${h.weight}磅 ｜ 第 ${h.draw} 檔 ｜ 騎師：${h.jockey.name} (${h.jockey.winRate}) ｜ 練馬師：${h.trainer}`;
 
     const surfaceText = h.surfaceFit >= 1.0 ? '✅ 擅跑此場地' : '⚠️ 場地適應一般';
+    const goingText = h.goingFit >= 1.006 ? '💧 擅跑今日掛牌' : h.goingFit <= 0.992 ? '🌧️ 略嫌場地掛牌' : '';
+    const paddockStyle = h.paddock.good === true
+      ? 'background:rgba(16,185,129,0.22);border:1px solid rgba(52,211,153,0.45);color:#6ee7b7'
+      : h.paddock.good === false
+        ? 'background:rgba(239,68,68,0.20);border:1px solid rgba(248,113,113,0.45);color:#fca5a5'
+        : '';
     $('insp-badges').innerHTML = `
       <span class="insp-badge" style="background:${h.style.color};color:#fff">${h.style.name}跑法</span>
-      <span class="insp-badge">${h.paddock.badge}</span>
+      <span class="insp-badge" style="${paddockStyle}">${h.paddock.badge}</span>
       <span class="insp-badge">${surfaceText}</span>
+      ${goingText ? `<span class="insp-badge">${goingText}</span>` : ''}
     `;
 
     const statDefs = [
