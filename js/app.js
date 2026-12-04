@@ -73,7 +73,9 @@
       },
       tickets: state.tickets || [],
       allUpTickets: state.allUpTickets || [],
-      allUpDraftLegs: state.allUpDraftLegs || []
+      allUpDraftLegs: state.allUpDraftLegs || [],
+      overseasBuyouts: state.overseasBuyouts || {},
+      overseasInvites: state.overseasInvites || {}
     };
   }
 
@@ -111,6 +113,8 @@
     state.tickets = Array.isArray(parsed.tickets) ? parsed.tickets : [];
     state.allUpTickets = Array.isArray(parsed.allUpTickets) ? parsed.allUpTickets : [];
     state.allUpDraftLegs = Array.isArray(parsed.allUpDraftLegs) ? parsed.allUpDraftLegs : [];
+    state.overseasBuyouts = (parsed.overseasBuyouts && typeof parsed.overseasBuyouts === 'object') ? parsed.overseasBuyouts : {};
+    state.overseasInvites = (parsed.overseasInvites && typeof parsed.overseasInvites === 'object') ? parsed.overseasInvites : {};
     state.lastSavedAt = parsed.savedAt || Date.now();
 
     const sel = $('select-meeting');
@@ -144,6 +148,8 @@
     inspectedHorseNum: 1,
     jockeyMountNum: 1,
     jockeyVehicle: 'horse', // 'horse' (正式賽馬) | 'moto' (搞怪電單車・無獎金) | 'f1' (搞怪F1跑車・無獎金)
+    overseasBuyouts: {},    // key: raceKey -> [{ horseNum, cost }] (已買起策騎權的外隊馬)
+    overseasInvites: {},    // key: raceKey -> { horseNum, status: 'pending'|'accepted'|'declined'|'none', evaluatedAtWins }
     jockeyViewMode: 'fpv', // 'fpv' (騎師第一人稱視角) | 'side' (橫向電視視角)
     paceMode: 'cruise',    // 'hold' (留力) | 'cruise' (順跑) | 'urge' (推騎) — 一鍵切換，毋須長按！
     // 下注模式暫存
@@ -345,14 +351,14 @@
       list.innerHTML = isFpv
         ? `
           <li><kbd>Space</kbd> <strong>開閘反應 & 節奏打鞭</strong>：開閘瞬間按下搶先彈出；中段對準黃金區間打鞭加速。</li>
-          <li>🔥 <strong>最後 100 米「車輪鞭」解鎖</strong>：進入最後 100 米免睇節奏條且無上限，狂按 <kbd>Space</kbd> 必出完美打鞭，後上／中置馬爆發最強！</li>
+          <li>🔥 <strong>最後 200 米「車輪鞭」解鎖</strong>：進入最後 200 米免睇節奏條且無上限，狂按 <kbd>Space</kbd> 必出完美打鞭，後上／中置馬爆發最強！</li>
           <li><kbd>←</kbd> <kbd>→</kbd> 或 <kbd>A</kbd> <kbd>D</kbd> <strong>左右移欄走位</strong>：香港右轉賽道向右貼近純白內欄慳位、向左移出外疊望空衝刺。</li>
           <li><kbd>↑</kbd> / <kbd>W</kbd> <strong>推騎</strong> ・ <kbd>↓</kbd> / <kbd>S</kbd> <strong>收韁留力</strong>：躲於前馬後「遮擋」回氣更快，留力入直路後勁驚人！</li>
           <li><kbd>V</kbd> <strong>即時切換視角</strong>：隨時於「第一人稱」與「橫向視角」之間切換。</li>
         `
         : `
           <li><kbd>Space</kbd> <strong>開閘反應 & 節奏打鞭</strong>：開閘瞬間按下搶先彈出；直路對準黃金區間打鞭加速。</li>
-          <li>🔥 <strong>最後 100 米「車輪鞭」解鎖</strong>：進入最後 100 米無須管下鞭時機，狂按 <kbd>Space</kbd> 必中完美連打，極利後上馬反超！</li>
+          <li>🔥 <strong>最後 200 米「車輪鞭」解鎖</strong>：進入最後 200 米無須管下鞭時機，狂按 <kbd>Space</kbd> 必中完美連打，極利後上馬反超！</li>
           <li><kbd>↑</kbd> <kbd>↓</kbd> 或 <kbd>W</kbd> <kbd>S</kbd> <strong>上下移欄走位</strong>：依鏡頭自動對應內外欄方向（對面直路內欄在下方，最後直路內欄在上方）。</li>
           <li><kbd>←</kbd> <kbd>→</kbd> 或 <kbd>A</kbd> <kbd>D</kbd> <strong>前推／收韁控速</strong>：順著馬匹奔跑方向按為推騎、反方向為收韁留力！</li>
           <li><kbd>V</kbd> <strong>即時切換視角</strong>：隨時切換至「騎師第一人稱視角」！</li>
@@ -455,9 +461,217 @@
     state.allUpDraftLegs = [];
     state.allUpTickets = [];
     state.tickets = [];
+    state.overseasBuyouts = {};
+    state.overseasInvites = {};
 
     viewRaceByIndex(0, true);
     if (persist) saveSessionState();
+  }
+
+  // ==================== 國際一級賽外隊馬匹：策騎權買起 & 熟練騎師邀請系統 ====================
+  function getOverseasRaceKey(race) {
+    if (!race) return '';
+    const mId = state.meeting ? `${state.meeting.templateId}_${state.meeting.meetingNumber || 1}` : 'm1';
+    const mpPrefix = isMpRoom() ? `mp_${(HKMultiplayer.getRoom() || {}).code || ''}_` : '';
+    return `${mpPrefix}${mId}_r${race.raceNumber}`;
+  }
+
+  function hasBoughtOverseas(race, horseNum) {
+    const key = getOverseasRaceKey(race);
+    const list = state.overseasBuyouts && state.overseasBuyouts[key];
+    return Array.isArray(list) && list.some(item => item.horseNum === horseNum);
+  }
+
+  function getOverseasInviteForRace(race) {
+    if (!race || !Array.isArray(race.horses)) return null;
+    const ovHorses = race.horses.filter(h => h.isOverseas);
+    if (ovHorses.length === 0) return null;
+    const key = getOverseasRaceKey(race);
+    if (!state.overseasInvites) state.overseasInvites = {};
+    const wins = Number(state.profile.jockeyWins) || 0;
+    const threshold = HKData.OVERSEAS_VETERAN_WINS || 3;
+    const existing = state.overseasInvites[key];
+
+    // 已評估過：若已有邀請，直接沿用；若之前未獲邀請且本場仍未開跑、但玩家頭馬數已提升至門檻以上，容許依最新資歷重新評估一次！
+    if (existing && (existing.horseNum || race.status !== 'open' || wins <= (existing.evaluatedAtWins || 0) || wins < threshold)) {
+      return existing;
+    }
+
+    let prob = 0;
+    if (wins >= 10) prob = 0.90;
+    else if (wins >= 6) prob = 0.75;
+    else if (wins >= threshold) prob = 0.55;
+
+    let rec = { horseNum: null, status: 'none', evaluatedAtWins: wins };
+    if (prob > 0 && Math.random() < prob) {
+      const mpRoom = isMpRoom() ? HKMultiplayer.getRoom() : null;
+      const myMpId = isMpRoom() ? HKMultiplayer.getMyId() : null;
+      const takenByOthers = new Set(
+        mpRoom ? mpRoom.players.filter(p => p.id !== myMpId).map(p => p.mountNum) : []
+      );
+      const freeOv = ovHorses.filter(h => !takenByOthers.has(h.number));
+      const pool = freeOv.length > 0 ? freeOv : ovHorses;
+      const chosen = pool[Math.floor(Math.random() * pool.length)];
+      rec = { horseNum: chosen.number, status: 'pending', evaluatedAtWins: wins };
+    }
+    state.overseasInvites[key] = rec;
+    if (!isMpRoom()) saveSessionState();
+    return rec;
+  }
+
+  function getOverseasRideStatus(race, horse) {
+    if (!horse || !horse.isOverseas) {
+      return { isOverseas: false, canRide: true, mode: null };
+    }
+    const inv = getOverseasInviteForRace(race);
+    if (inv && inv.horseNum === horse.number) {
+      if (inv.status === 'accepted') {
+        return { isOverseas: true, canRide: true, mode: 'invited', invite: inv };
+      }
+      if (inv.status === 'pending' || inv.status === 'declined') {
+        return { isOverseas: true, canRide: false, mode: 'invite_available', invite: inv };
+      }
+    }
+    if (hasBoughtOverseas(race, horse.number)) {
+      return { isOverseas: true, canRide: true, mode: 'buyout' };
+    }
+    const cost = horse.overseasBuyoutCost || 24000;
+    return {
+      isOverseas: true,
+      canRide: false,
+      mode: 'locked',
+      cost,
+      canAfford: getActiveBalance() >= cost
+    };
+  }
+
+  function buyOverseasRidingRights(race, horse) {
+    if (!race || race.status !== 'open' || !horse || !horse.isOverseas) return false;
+    if (state.viewingRaceIdx !== state.currentRaceIdx) {
+      viewRaceByIndex(state.currentRaceIdx, false);
+      return false;
+    }
+    const st = getOverseasRideStatus(race, horse);
+    if (st.mode === 'invite_available') {
+      return acceptOverseasInvite(race);
+    }
+    if (st.canRide) {
+      if (isMpRoom() && !HKMultiplayer.pickMount(horse.number, st.mode)) return false;
+      state.jockeyMountNum = horse.number;
+      renderRaceCard();
+      renderInspector(horse.number);
+      renderJockeyPanel();
+      return true;
+    }
+
+    // 檢查聯機是否已被其他玩家搶先選中
+    if (isMpRoom()) {
+      const rm = HKMultiplayer.getRoom();
+      const myMpId = HKMultiplayer.getMyId();
+      const other = rm && rm.players.find(p => p.id !== myMpId && p.mountNum === horse.number);
+      if (other) {
+        alert(`${horse.number}號外隊馬「${horse.name}」已被 ${other.name} 揀選，無法買起策騎權！`);
+        return false;
+      }
+    }
+
+    const cost = st.cost || 24000;
+    const bal = getActiveBalance();
+    const threshold = HKData.OVERSEAS_VETERAN_WINS || 3;
+    if (bal < cost) {
+      alert(
+        `戶口結餘不足！\n` +
+        `買起 ${horse.overseasCountry.flag} ${horse.overseasCountry.name}外隊「${horse.number}號 ${horse.name}」策騎權需要 ${fmtMoney(cost)}（目前結餘 ${fmtMoney(bal)}）。\n\n` +
+        `💡 熟練騎師貼士：當你的騎師生涯頭馬累計達 ${threshold} 場（目前 ${state.profile.jockeyWins} 冠），外隊練馬師將有機會免費誠邀你擔任主戰騎師，成功奪冠更可獲發巨額國際加碼獎金！`
+      );
+      return false;
+    }
+
+    const ok = confirm(
+      `確認支付 ${fmtMoney(cost)} 買起 ${horse.overseasCountry.flag} ${horse.overseasCountry.name}外隊 ${horse.number}號「${horse.name}」本場策騎權？\n` +
+      `（原固定主戰騎師：${horse.jockey.name}）\n\n` +
+      `⚠️ 注意：外隊馬匹香港場地適性不明，有機會成為刺客黑馬橫掃全場，亦有機會水土不服！`
+    );
+    if (!ok) return false;
+
+    if (isMpRoom()) {
+      const picked = HKMultiplayer.pickMount(horse.number, 'buyout');
+      if (!picked) return false;
+    }
+
+    setActiveBalance(bal - cost);
+    const key = getOverseasRaceKey(race);
+    if (!state.overseasBuyouts) state.overseasBuyouts = {};
+    if (!Array.isArray(state.overseasBuyouts[key])) state.overseasBuyouts[key] = [];
+    state.overseasBuyouts[key].push({ horseNum: horse.number, cost });
+    state.jockeyMountNum = horse.number;
+
+    HKSound.playBetConfirm();
+    updateTopbar();
+    renderRaceCard();
+    renderInspector(horse.number);
+    renderJockeyPanel();
+    saveAllProgress();
+    return true;
+  }
+
+  function acceptOverseasInvite(race) {
+    if (!race || race.status !== 'open') return false;
+    const inv = getOverseasInviteForRace(race);
+    if (!inv || !inv.horseNum) return false;
+    const horse = race.horses.find(h => h.number === inv.horseNum);
+    if (!horse) return false;
+
+    if (isMpRoom()) {
+      const rm = HKMultiplayer.getRoom();
+      const myMpId = HKMultiplayer.getMyId();
+      const other = rm && rm.players.find(p => p.id !== myMpId && p.mountNum === horse.number);
+      if (other) {
+        alert(`${horse.number}號外隊馬「${horse.name}」已被 ${other.name} 揀選！`);
+        return false;
+      }
+      const picked = HKMultiplayer.pickMount(horse.number, 'invited');
+      if (!picked) return false;
+    }
+
+    inv.status = 'accepted';
+    state.jockeyMountNum = horse.number;
+    state.inspectedHorseNum = horse.number;
+    HKSound.playFanfare(false);
+    renderRaceCard();
+    renderInspector(horse.number);
+    renderJockeyPanel();
+    saveSessionState();
+    return true;
+  }
+
+  function declineOverseasInvite(race) {
+    if (!race) return;
+    const inv = getOverseasInviteForRace(race);
+    if (!inv || !inv.horseNum) return;
+    inv.status = 'declined';
+    if (state.jockeyMountNum === inv.horseNum && !hasBoughtOverseas(race, inv.horseNum)) {
+      const fallback = HKData.pickDefaultLocalHorseNum(race);
+      state.jockeyMountNum = fallback;
+      if (isMpRoom()) HKMultiplayer.pickMount(fallback, null);
+    }
+    HKSound.playClick();
+    renderRaceCard();
+    renderInspector(state.inspectedHorseNum);
+    renderJockeyPanel();
+    saveSessionState();
+  }
+
+  function ensureUnlockedJockeyMount(race) {
+    if (!race || !Array.isArray(race.horses)) return;
+    const curMount = race.horses.find(h => h.number === state.jockeyMountNum);
+    const st = curMount ? getOverseasRideStatus(race, curMount) : { canRide: false };
+    if (!curMount || !st.canRide) {
+      const mpRoom = isMpRoom() ? HKMultiplayer.getRoom() : null;
+      const myMpId = isMpRoom() ? HKMultiplayer.getMyId() : null;
+      const taken = mpRoom ? new Set(mpRoom.players.filter(p => p.id !== myMpId).map(p => p.mountNum)) : null;
+      state.jockeyMountNum = HKData.pickDefaultLocalHorseNum(race, taken);
+    }
   }
 
   // 切換大堂檢視的場次 (支援預覽未來場次以組裝「過關」關次)
@@ -468,7 +682,9 @@
     state.race = state.meeting.races[clamped];
     state.inspectedHorseNum = state.race.horses[0].number;
     if (clamped === state.currentRaceIdx) {
-      state.jockeyMountNum = state.race.tipsterPicks[1] || 1;
+      // 預先評估本場外隊邀請並確保預設座騎絕非已鎖定外隊馬
+      getOverseasInviteForRace(state.race);
+      ensureUnlockedJockeyMount(state.race);
     }
     state.betPicks = [];
 
@@ -540,6 +756,20 @@
         }
       });
       state.allUpTickets = [];
+    }
+    // 切換新賽日前，若尚有未開跑場次已買起的外隊策騎權，原銀奉還！
+    if (includeUnstartedAllUp && state.overseasBuyouts && state.meeting && Array.isArray(state.meeting.races)) {
+      state.meeting.races.forEach(r => {
+        if (r.status === 'open') {
+          const key = getOverseasRaceKey(r);
+          const list = state.overseasBuyouts[key];
+          if (Array.isArray(list)) {
+            list.forEach(item => { refund += Number(item.cost) || 0; });
+          }
+        }
+      });
+      state.overseasBuyouts = {};
+      state.overseasInvites = {};
     }
     if (refund > 0) {
       setActiveBalance(getActiveBalance() + refund);
@@ -819,6 +1049,8 @@
       const isView = idx === state.viewingRaceIdx;
       const isDone = r.status === 'finished';
       const clsStyle = r.classTag === 'G1' ? 'is-g1' : (['G2', 'G3', 'L'].includes(r.classTag) ? 'is-group' : '');
+      const hasOv = Array.isArray(r.horses) && r.horses.some(h => h.isOverseas);
+      const ovMini = hasOv ? `<span class="sched-overseas-tag">🌍外隊</span>` : '';
       const statusHtml = isDone
         ? `<span class="sched-status done">🏆 勝 #${r.results[0].horse.number} ${r.results[0].horse.name}</span>`
         : isCur
@@ -834,7 +1066,7 @@
             <span class="sched-time">${r.postTime}</span>
             <span class="sched-cls ${clsStyle}">${r.classTag}</span>
           </div>
-          <div class="sched-name" title="${r.name}">${r.name}</div>
+          <div class="sched-name" title="${r.name}">${r.name}${ovMini}</div>
           <div class="sched-meta">${r.venue.shortName} ${r.distance}米</div>
           ${statusHtml}
         </button>
@@ -905,8 +1137,9 @@
   // ==================== 賽前大堂渲染 ====================
   function renderRaceBanner() {
     const r = state.race;
+    const ovCount = Array.isArray(r.horses) ? r.horses.filter(h => h.isOverseas).length : 0;
     $('banner-race-num').textContent = `第 ${r.raceNumber} 場`;
-    $('banner-class').textContent = r.raceClass;
+    $('banner-class').textContent = ovCount > 0 ? `${r.raceClass}・🌍外隊 ${ovCount} 匹` : r.raceClass;
     $('banner-title').textContent = r.name;
     $('banner-time').textContent = `開跑時間 ${r.postTime}`;
     $('banner-venue').textContent = r.venue.name;
@@ -944,12 +1177,53 @@
 
       const winCls = h.isFavourite ? 'fav' : (h.oddsTrend === -1 ? 'drop' : h.oddsTrend === 1 ? 'rise' : '');
       const trendIcon = h.oddsTrend === -1 ? '↘' : h.oddsTrend === 1 ? '↗' : '';
+      const ovStatus = h.isOverseas ? getOverseasRideStatus(state.race, h) : { isOverseas: false, canRide: true, mode: null };
 
-      const actLabel = state.mode === 'jockey'
-        ? (takenByOther ? `👤${takenByOther.name.slice(0, 4)}` : isSelected ? '✓ 座騎' : '策騎')
-        : state.betType === 'ALLUP'
-          ? (isSelected ? '✓ 已入關' : '+ 入關')
-          : (isSelected ? '✓ 已選' : '+ 選號');
+      let actLabel;
+      let actExtraCls = '';
+      let actTitle = '';
+      if (state.mode === 'jockey') {
+        if (takenByOther) {
+          actLabel = `👤${takenByOther.name.slice(0, 4)}`;
+        } else if (isSelected) {
+          actLabel = ovStatus.mode === 'invited' ? '👑 主戰' : '✓ 座騎';
+        } else if (ovStatus.mode === 'invite_available') {
+          actLabel = '📩 接受邀請';
+          actExtraCls = 'overseas-invite';
+          actTitle = '練馬師免費誠邀你擔任主戰騎師，奪冠享巨額國際加碼獎金！';
+        } else if (ovStatus.mode === 'buyout') {
+          actLabel = '✓ 策騎';
+          actExtraCls = 'overseas-buyout';
+        } else if (ovStatus.mode === 'locked') {
+          actLabel = ovStatus.canAfford ? '💰 買起' : '🔒 外隊';
+          actExtraCls = ovStatus.canAfford ? 'overseas-buyout' : 'overseas-locked';
+          actTitle = `固定主戰騎師：${h.jockey.name}｜買起策騎權需 ${fmtMoney(ovStatus.cost)}`;
+        } else {
+          actLabel = '策騎';
+        }
+      } else if (state.betType === 'ALLUP') {
+        actLabel = isSelected ? '✓ 已入關' : '+ 入關';
+      } else {
+        actLabel = isSelected ? '✓ 已選' : '+ 選號';
+      }
+
+      const ovPillHtml = (h.isOverseas && h.overseasCountry)
+        ? `<span class="overseas-pill">${h.overseasCountry.flag} ${h.overseasCountry.name}外隊</span>`
+        : '';
+      const paddockOrUnknown = h.isOverseas
+        ? (state.race.status === 'finished' && h.overseasAdaptLabel
+          ? `${h.paddock.badge}・${h.overseasAdaptLabel}`
+          : `${h.paddock.badge}・❓適性不明`)
+        : h.paddock.badge;
+      const jockeyMetaHtml = h.isOverseas
+        ? (ovStatus.mode === 'invited'
+          ? `👑 你 (誠邀主戰)`
+          : ovStatus.mode === 'invite_available'
+            ? `📩 誠邀你主戰！`
+            : ovStatus.mode === 'buyout'
+              ? `💰 已買起策騎權`
+              : `🔒 ${h.jockey.name} (固定主戰)`)
+        : `${h.jockey.name}${h.jockey.claim ? ` (-${h.jockey.claim})` : ''}`;
 
       tr.innerHTML = `
         <td><span class="horse-num-box">${h.number}</span></td>
@@ -958,18 +1232,19 @@
           <div class="horse-name-cell">
             <div class="horse-name-row">
               <span class="horse-name">${h.name}</span>
+              ${ovPillHtml}
               <span class="style-pill" style="background:${h.style.color}">${h.style.name}</span>
             </div>
             <span class="mobile-horse-meta">${h.draw}檔・${h.jockey.name}・${h.weight}磅</span>
-            <span class="paddock-mini">${h.paddock.badge}</span>
+            <span class="paddock-mini">${paddockOrUnknown}</span>
           </div>
         </td>
         <td><strong>${h.draw}</strong></td>
         <td>${h.weight}磅</td>
         <td>
           <div class="jockey-cell">
-            <span class="jockey-name">${h.jockey.name}${h.jockey.claim ? ` (-${h.jockey.claim})` : ''}</span>
-            <span class="trainer-name">${h.trainer}</span>
+            <span class="jockey-name">${jockeyMetaHtml}</span>
+            <span class="trainer-name">${h.trainer}${h.isOverseas && h.overseasCountry ? ` (${h.overseasCountry.code})` : ''}</span>
           </div>
         </td>
         <td><span class="form-str">${h.recentForm.join('-')}</span></td>
@@ -981,7 +1256,7 @@
           <span class="odds-box place-box">${HKData.formatOddsStr(h.placeOdds)}</span>
         </td>
         <td>
-          <button class="btn-table-act ${isSelected ? 'active' : ''}" data-act-num="${h.number}">${actLabel}</button>
+          <button class="btn-table-act ${isSelected ? 'active' : ''} ${actExtraCls}" data-act-num="${h.number}" title="${actTitle}">${actLabel}</button>
         </td>
       `;
 
@@ -1002,12 +1277,30 @@
             viewRaceByIndex(state.currentRaceIdx, false);
             return;
           }
-          if (isMpRoom()) {
-            const ok = HKMultiplayer.pickMount(h.number);
-            if (!ok) return;
+          if (h.isOverseas) {
+            const st = getOverseasRideStatus(state.race, h);
+            if (st.mode === 'invite_available') {
+              acceptOverseasInvite(state.race);
+              return;
+            }
+            if (!st.canRide) {
+              buyOverseasRidingRights(state.race, h);
+              return;
+            }
+            if (isMpRoom()) {
+              const ok = HKMultiplayer.pickMount(h.number, st.mode);
+              if (!ok) return;
+            }
+            state.jockeyMountNum = h.number;
+            renderJockeyPanel();
+          } else {
+            if (isMpRoom()) {
+              const ok = HKMultiplayer.pickMount(h.number, null);
+              if (!ok) return;
+            }
+            state.jockeyMountNum = h.number;
+            renderJockeyPanel();
           }
-          state.jockeyMountNum = h.number;
-          renderJockeyPanel();
         } else {
           toggleBetPick(h.number);
         }
@@ -1024,21 +1317,45 @@
     if (!h) return;
 
     $('insp-silk').innerHTML = HKData.renderSilkSVG(h.silk, 44);
-    $('insp-name').textContent = `${h.number}號「${h.name}」`;
-    $('insp-sub').textContent = `評分 ${h.rating} ｜ 負磅 ${h.weight}磅 ｜ 第 ${h.draw} 檔 ｜ 騎師：${h.jockey.name} (${h.jockey.winRate}) ｜ 練馬師：${h.trainer}`;
+    $('insp-name').textContent = (h.isOverseas && h.overseasCountry)
+      ? `${h.overseasCountry.flag} ${h.number}號「${h.name}」（${h.overseasCountry.name}外隊）`
+      : `${h.number}號「${h.name}」`;
+    $('insp-sub').textContent = `評分 ${h.rating} ｜ 負磅 ${h.weight}磅 ｜ 第 ${h.draw} 檔 ｜ ${h.isOverseas ? '固定主戰騎師' : '騎師'}：${h.jockey.name} (${h.jockey.winRate}) ｜ 練馬師：${h.trainer}`;
 
-    const surfaceText = h.surfaceFit >= 1.0 ? '✅ 擅跑此場地' : '⚠️ 場地適應一般';
-    const goingText = h.goingFit >= 1.006 ? '💧 擅跑今日掛牌' : h.goingFit <= 0.992 ? '🌧️ 略嫌場地掛牌' : '';
     const paddockStyle = h.paddock.good === true
       ? 'background:rgba(16,185,129,0.22);border:1px solid rgba(52,211,153,0.45);color:#6ee7b7'
       : h.paddock.good === false
         ? 'background:rgba(239,68,68,0.20);border:1px solid rgba(248,113,113,0.45);color:#fca5a5'
         : '';
+
+    let fitBadgesHtml = '';
+    if (h.isOverseas) {
+      if (state.race.status === 'finished' && h.overseasAdaptLabel) {
+        const revStyle = h.overseasAdapt === 'assassin'
+          ? 'background:rgba(234,88,12,0.28);border:1px solid rgba(251,146,60,0.65);color:#fed7aa'
+          : h.overseasAdapt === 'tourist'
+            ? 'background:rgba(100,116,139,0.28);border:1px solid rgba(148,163,184,0.5);color:#cbd5e1'
+            : 'background:rgba(14,165,233,0.24);border:1px solid rgba(56,189,248,0.55);color:#bae6fd';
+        fitBadgesHtml = `<span class="insp-badge" style="${revStyle}">${h.overseasAdaptLabel}</span>`;
+      } else {
+        fitBadgesHtml = `
+          <span class="insp-badge overseas-unknown-badge">❓ 場地適性不明（外隊遠征）</span>
+          <span class="insp-badge overseas-jockey-badge">🔒 固定主戰：${h.jockey.name}</span>
+        `;
+      }
+    } else {
+      const surfaceText = h.surfaceFit >= 1.0 ? '✅ 擅跑此場地' : '⚠️ 場地適應一般';
+      const goingText = h.goingFit >= 1.006 ? '💧 擅跑今日掛牌' : h.goingFit <= 0.992 ? '🌧️ 略嫌場地掛牌' : '';
+      fitBadgesHtml = `
+        <span class="insp-badge">${surfaceText}</span>
+        ${goingText ? `<span class="insp-badge">${goingText}</span>` : ''}
+      `;
+    }
+
     $('insp-badges').innerHTML = `
       <span class="insp-badge" style="background:${h.style.color};color:#fff">${h.style.name}跑法</span>
       <span class="insp-badge" style="${paddockStyle}">${h.paddock.badge}</span>
-      <span class="insp-badge">${surfaceText}</span>
-      ${goingText ? `<span class="insp-badge">${goingText}</span>` : ''}
+      ${fitBadgesHtml}
     `;
 
     const statDefs = [
@@ -1055,9 +1372,54 @@
       </div>
     `).join('');
 
-    $('insp-paddock').textContent = h.paddock.text;
+    $('insp-paddock').textContent = h.isOverseas
+      ? `${h.paddock.text}（外隊遠征香港，實際場地與轉彎適應力開跑後方見分曉！）`
+      : h.paddock.text;
     $('insp-trackwork').textContent = h.trackwork;
     $('insp-style-desc').textContent = h.style.desc;
+
+    // 外隊馬匹專屬：在馬匹檢視卡底部顯示「買起策騎權／接受練馬師邀請」互動列
+    const inspCard = $('horse-inspector');
+    let ovBar = $('insp-overseas-bar');
+    if (ovBar) ovBar.remove();
+    if (h.isOverseas && state.race.status === 'open') {
+      const ovSt = getOverseasRideStatus(state.race, h);
+      const isCurRace = state.viewingRaceIdx === state.currentRaceIdx;
+      ovBar = document.createElement('div');
+      ovBar.id = 'insp-overseas-bar';
+      ovBar.className = 'insp-overseas-bar';
+      if (state.mode !== 'jockey') {
+        ovBar.innerHTML = `
+          <span>🌍 <strong>國際外隊強豪</strong>：紙面數值驚人惟場地適性未明（刺客黑馬／到此一遊）！公眾下注可直接投注，或切換至騎師模式買起策騎權／獲邀出戰。</span>
+        `;
+      } else if (ovSt.mode === 'invited') {
+        ovBar.innerHTML = `
+          <span>👑 <strong>已接受 ${h.overseasCountry.flag} 練馬師「${h.trainer}」誠邀！</strong>免費主戰出擊，奪冠享額外國際加碼獎金（+60% 分成 + $50,000）！</span>
+        `;
+      } else if (ovSt.mode === 'invite_available') {
+        ovBar.innerHTML = `
+          <span>📩 <strong>${h.overseasCountry.flag} 練馬師「${h.trainer}」誠邀你擔任主戰騎師！</strong>（奪冠可獲巨額額外國際獎金！）</span>
+          ${isCurRace ? `<button type="button" class="btn-gold btn-sm" id="btn-insp-accept-invite">✅ 免費接受邀請</button>` : ''}
+        `;
+      } else if (ovSt.mode === 'buyout') {
+        ovBar.innerHTML = `
+          <span>💰 <strong>已買起本場策騎權！</strong>你可隨時選騎此外隊強豪出戰國際一級賽。</span>
+        `;
+      } else {
+        const threshold = HKData.OVERSEAS_VETERAN_WINS || 3;
+        const winProg = `${state.profile.jockeyWins} / ${threshold} 冠`;
+        ovBar.innerHTML = `
+          <span>🔒 固定主戰騎師：<strong>${h.jockey.name}</strong>｜買起策騎權需 <strong>${fmtMoney(ovSt.cost)}</strong>（或達 ${threshold} 冠獲練馬師免費邀請・目前 ${winProg}）</span>
+          ${isCurRace ? `<button type="button" class="${ovSt.canAfford ? 'btn-gold' : 'btn-secondary'} btn-sm" id="btn-insp-buyout">${ovSt.canAfford ? `💰 支付 ${fmtMoney(ovSt.cost)} 買起策騎權` : `結餘不足 (${fmtMoney(ovSt.cost)})`}</button>` : ''}
+        `;
+      }
+      inspCard.appendChild(ovBar);
+
+      const btnAcc = $('btn-insp-accept-invite');
+      if (btnAcc) btnAcc.addEventListener('click', () => acceptOverseasInvite(state.race));
+      const btnBuy = $('btn-insp-buyout');
+      if (btnBuy) btnBuy.addEventListener('click', () => buyOverseasRidingRights(state.race, h));
+    }
   }
 
   // ==================== 公眾下注面板 (含單場彩池 + 混合過關) ====================
@@ -1408,15 +1770,94 @@
   function renderJockeyPanel() {
     const curRace = getCurrentRace();
     if (!curRace) return;
+    ensureUnlockedJockeyMount(curRace);
     const h = curRace.horses.find(x => x.number === state.jockeyMountNum) || curRace.horses[0];
     if (!h) return;
+
+    // 國際一級賽外隊馬匹：練馬師邀請函 / 外隊策騎權狀態面板
+    const ovBox = $('jockey-overseas-box');
+    const ovHorses = curRace.horses.filter(x => x.isOverseas);
+    if (ovBox) {
+      if (ovHorses.length === 0) {
+        ovBox.classList.add('hidden');
+        ovBox.innerHTML = '';
+      } else {
+        const inv = getOverseasInviteForRace(curRace);
+        const invHorse = (inv && inv.horseNum) ? curRace.horses.find(x => x.number === inv.horseNum) : null;
+        const threshold = HKData.OVERSEAS_VETERAN_WINS || 3;
+        const wins = state.profile.jockeyWins || 0;
+        const minBuyout = Math.min(...ovHorses.map(x => x.overseasBuyoutCost || 24000));
+
+        ovBox.classList.remove('hidden', 'is-invite', 'is-accepted');
+        if (invHorse && inv.status === 'pending') {
+          ovBox.classList.add('is-invite');
+          ovBox.innerHTML = `
+            <div class="overseas-panel-head">
+              <h4>📩 外隊練馬師誠邀策騎！</h4>
+              <span class="overseas-pill">${invHorse.overseasCountry.flag} ${invHorse.overseasCountry.name}外隊</span>
+            </div>
+            <div>
+              <strong>${invHorse.trainer}</strong> 賞識你的熟練騎術（生涯 ${wins} 冠），誠邀你免費擔任 <strong>${invHorse.number}號「${invHorse.name}」</strong>（評分 ${invHorse.rating}・速度 ${invHorse.stats.speed} / 耐力 ${invHorse.stats.stamina} / 爆發 ${invHorse.stats.accel}）今仗主戰騎師！
+            </div>
+            <div class="overseas-bonus-pill">🏆 接受邀請並奪冠：獎金分成 1.6 倍 ＋ 額外 $50,000 國際大獎！（❓ 場地適性未明）</div>
+            <div class="overseas-panel-actions">
+              <button type="button" class="btn-gold" id="btn-jockey-accept-invite">✅ 接受邀請出戰</button>
+              <button type="button" class="btn-secondary" id="btn-jockey-decline-invite">❌ 婉拒邀請</button>
+            </div>
+          `;
+          $('btn-jockey-accept-invite').addEventListener('click', () => acceptOverseasInvite(curRace));
+          $('btn-jockey-decline-invite').addEventListener('click', () => declineOverseasInvite(curRace));
+        } else if (invHorse && inv.status === 'accepted') {
+          ovBox.classList.add('is-accepted');
+          const ridingInvited = state.jockeyMountNum === invHorse.number;
+          ovBox.innerHTML = `
+            <div class="overseas-panel-head">
+              <h4>👑 已接受外隊主戰邀請！</h4>
+              <span class="overseas-pill">${invHorse.overseasCountry.flag} ${invHorse.number}號 ${invHorse.name}</span>
+            </div>
+            <div>
+              你將代表 <strong>${invHorse.trainer}</strong> 策騎外隊強豪出戰國際一級賽！正式策騎奪冠即獲 <strong>+60% 獎金分成 ＋ $50,000</strong> 額外國際獎金！
+            </div>
+            ${!ridingInvited ? `<div class="overseas-panel-actions"><button type="button" class="btn-gold" id="btn-jockey-reselect-invite">🏇 切回受邀座騎 ${invHorse.number}號</button></div>` : ''}
+          `;
+          const reBtn = $('btn-jockey-reselect-invite');
+          if (reBtn) reBtn.addEventListener('click', () => acceptOverseasInvite(curRace));
+        } else if (invHorse && inv.status === 'declined') {
+          ovBox.innerHTML = `
+            <div class="overseas-panel-head">
+              <h4>🌍 國際一級賽・外隊強豪 (${ovHorses.length} 匹)</h4>
+              <button type="button" class="pro-tips-link" id="btn-jockey-reaccept-invite">📩 重拾邀請</button>
+            </div>
+            <div class="muted">已婉拒 ${invHorse.overseasCountry.flag}「${invHorse.name}」練馬師邀請（開跑前隨時可重拾，或於左表支付 ${fmtMoney(minBuyout)}+ 買起其他外隊策騎權）。</div>
+          `;
+          $('btn-jockey-reaccept-invite').addEventListener('click', () => acceptOverseasInvite(curRace));
+        } else {
+          const inviteHint = wins >= threshold
+            ? `你已達熟練騎師資格（${wins} 冠），今場外隊練馬師暫由原配騎師執韁；下場國際一級賽仍有機會收到免費主戰邀請！`
+            : `熟練騎師進度：<strong>${wins} / ${threshold} 冠</strong>（達 ${threshold} 冠即有機會獲外隊練馬師免費誠邀出戰＋奪冠巨額加碼獎金！）`;
+          ovBox.innerHTML = `
+            <div class="overseas-panel-head">
+              <h4>🌍 本場迎來 ${ovHorses.length} 匹外隊強豪！</h4>
+              <span class="overseas-pill">❓ 場地適性不明</span>
+            </div>
+            <div>外隊馬匹數值驚人且配有固定主戰騎師，一般無法選騎。你可憑結餘於左表點擊 <strong>「💰 買起」</strong>（${fmtMoney(minBuyout)} 起）強行買起策騎權！</div>
+            <div style="margin-top:4px;color:#fde68a;font-size:0.74rem">💡 ${inviteHint}</div>
+          `;
+        }
+      }
+    }
+
+    const rideSt = getOverseasRideStatus(curRace, h);
+    const ovMountTag = h.isOverseas && h.overseasCountry
+      ? ` ${h.overseasCountry.flag} ${rideSt.mode === 'invited' ? '👑誠邀主戰' : '💰已買起外隊'}`
+      : '';
 
     $('jockey-mount-preview').innerHTML = `
       <div class="mount-preview-top">
         ${HKData.renderSilkSVG(h.silk, 52)}
         <div>
-          <h4>第${curRace.raceNumber}場・${h.number}號「${h.name}」</h4>
-          <div class="insp-sub">第 ${h.draw} 檔 ｜ ${h.weight}磅 ｜ ${h.style.name}跑法 ｜ ${h.paddock.badge}</div>
+          <h4>第${curRace.raceNumber}場・${h.number}號「${h.name}」${ovMountTag}</h4>
+          <div class="insp-sub">第 ${h.draw} 檔 ｜ ${h.weight}磅 ｜ ${h.style.name}跑法 ｜ ${h.isOverseas ? '❓ 場地適性不明' : h.paddock.badge}</div>
         </div>
       </div>
       <div class="mount-preview-grid">
@@ -1451,9 +1892,16 @@
     state.race = curRace;
     HKSound.playClick();
 
-    // 若處於騎師模式但身上尚有本場單場注單，依馬會規例退還
-    if (state.mode === 'jockey' && state.tickets.length > 0) {
-      refundAllTickets(false);
+    // 若處於騎師模式：退還本場單場注單，並嚴格核實所選座騎非未解鎖外隊馬
+    let soloOverseasMode = null;
+    if (state.mode === 'jockey') {
+      if (state.tickets.length > 0) refundAllTickets(false);
+      ensureUnlockedJockeyMount(curRace);
+      const chosenMount = curRace.horses.find(x => x.number === state.jockeyMountNum);
+      if (chosenMount && chosenMount.isOverseas) {
+        const ovSt = getOverseasRideStatus(curRace, chosenMount);
+        soloOverseasMode = ovSt.canRide ? ovSt.mode : null;
+      }
     }
 
     const betHorseNumsArr = getMyCurrentRaceBackedNums(curRace);
@@ -1489,6 +1937,7 @@
       localPlayerId: isMpHost() ? HKMultiplayer.getMyId() : 'local',
       playerHorseNum: state.mode === 'jockey' ? state.jockeyMountNum : null,
       vehicleType: state.mode === 'jockey' ? state.jockeyVehicle : 'horse',
+      overseasMode: state.mode === 'jockey' ? soloOverseasMode : null,
       humanPlayers: mpHumanPlayers,
       betHorseNums: betHorseNumsArr,
       roomBettors: mpRoomBettors,
@@ -1530,11 +1979,16 @@
       }
     });
 
-    // 準備直播 UI (聯機模式傳入全員資訊；單人搞怪載具亦通知旁述開咪吐槽！)
+    // 準備直播 UI (聯機模式傳入全員資訊；單人搞怪載具或外隊策騎亦通知旁述開咪介紹！)
     const mpContext = isMpHost()
       ? { mode: state.mode, humanPlayers: mpHumanPlayers || [], roomBettors: mpRoomBettors }
-      : (state.mode === 'jockey' && state.jockeyVehicle !== 'horse'
-        ? { mode: 'jockey', soloVehicle: state.jockeyVehicle, horseNum: state.jockeyMountNum }
+      : (state.mode === 'jockey' && (state.jockeyVehicle !== 'horse' || soloOverseasMode)
+        ? {
+            mode: 'jockey',
+            soloVehicle: state.jockeyVehicle !== 'horse' ? state.jockeyVehicle : null,
+            soloOverseasMode,
+            horseNum: state.jockeyMountNum
+          }
         : null);
     _prepareLiveRaceUI(state.race, betHorseNumsArr, mpContext);
 
@@ -1750,21 +2204,21 @@
       const isVehicle = p.vehicle === 'moto' || p.vehicle === 'f1';
       const isF1 = p.vehicle === 'f1';
       const inWheelWhip = !myHorseCrossed
-        && myRemaining <= 100
+        && myRemaining <= 200
         && myRemaining > 0
         && eng.phase !== 'countdown'
         && eng.phase !== 'gate_window'
         && eng.phase !== 'finished';
       const otherHumansRacing = isMpRoom() && eng.runners.some(r => r.humanPlayerId && !r.isPlayer && !r.finished && r.x < eng.race.distance);
 
-      // 首次進入最後 100 米自動彈出「車輪鞭解鎖」熱血提示！
+      // 首次進入最後 200 米自動彈出「車輪鞭解鎖」熱血提示！
       if (inWheelWhip && !state.wheelWhipNotified) {
         state.wheelWhipNotified = true;
         const wToast = isF1
-          ? '🏎️🔥 最後 100 米！DRS+ERS 終極超頻模式！狂按 Space！'
+          ? '🏎️🔥 最後 200 米！DRS+ERS 終極超頻模式！狂按 Space！'
           : isVehicle
-            ? '🏍️🔥 最後 100 米！紅線全油門氮氣狂飆！狂按 Space！'
-            : '🔥 最後 100 米！車輪鞭解鎖！狂按 Space 必完美！';
+            ? '🏍️🔥 最後 200 米！紅線全油門氮氣狂飆！狂按 Space！'
+            : '🔥 最後 200 米！車輪鞭解鎖！狂按 Space 必完美！';
         showCanvasToast(wToast, '#ef4444', 2200);
         HKSound.playCountdown(false);
       }
@@ -1781,7 +2235,7 @@
             ? '🔥 車輪鞭 ∞'
             : `鞭 ${eng.maxWhips - eng.whipsUsed}/${eng.maxWhips}`;
 
-      // 動作標籤與打鞭黃金發光同步提示 (最後 100 米車輪鞭／搞怪載具氮氣全程發光，免睇節奏狂按！)
+      // 動作標籤與打鞭黃金發光同步提示 (最後 200 米車輪鞭／搞怪載具氮氣全程發光，免睇節奏狂按！)
       const whipBtn = $('pad-whip');
       const whipHint = $('pad-whip-hint');
       if (eng.phase === 'countdown') {
@@ -1798,7 +2252,7 @@
         if (whipBtn) { whipBtn.classList.remove('sweet-glow', 'wheel-whip-glow'); }
       } else if (isVehicle) {
         $('pad-whip-label').textContent = isF1 ? '⚡ 開啟 DRS 渦輪！' : '🔥 催盡油門氮氣！';
-        if (whipHint) whipHint.textContent = p.stamina < 4 ? '能量不足！' : (inWheelWhip ? '最後100m 終極超頻狂按！' : '無須睇節奏狂按加速！');
+        if (whipHint) whipHint.textContent = p.stamina < 4 ? '能量不足！' : (inWheelWhip ? '最後200m 終極超頻狂按！' : '無須睇節奏狂按加速！');
         if (whipBtn) {
           whipBtn.classList.toggle('wheel-whip-glow', inWheelWhip && p.stamina >= 4);
           whipBtn.classList.toggle('sweet-glow', !inWheelWhip && p.stamina >= 4);
@@ -1819,7 +2273,7 @@
         }
         if (whipHint) {
           whipHint.textContent = eng.whipsUsed >= eng.maxWhips
-            ? '等最後100m車輪鞭！'
+            ? '等最後200m車輪鞭！'
             : inSweetSpot ? '✨ 黃金時機！快按！' : '亮金光即按！';
         }
       }
@@ -1830,14 +2284,14 @@
         tag.className = 'status-tag draft';
       } else if (isVehicle) {
         tag.textContent = isF1
-          ? (inWheelWhip ? '🏎️🔥 最後100米 DRS 全開極速衝線！' : '🏎️ F1 方程式搞怪出擊（娛樂賽無獎金）')
-          : (inWheelWhip ? '🏍️🔥 最後100米 紅線全油門衝線！' : '🏍️ 重機電單車搞怪出擊（娛樂賽無獎金）');
+          ? (inWheelWhip ? '🏎️🔥 最後200米 DRS 全開極速衝線！' : '🏎️ F1 方程式搞怪出擊（娛樂賽無獎金）')
+          : (inWheelWhip ? '🏍️🔥 最後200米 紅線全油門衝線！' : '🏍️ 重機電單車搞怪出擊（娛樂賽無獎金）');
         tag.className = 'status-tag boost';
       } else if (p.isBoxed) {
         tag.textContent = '⚠️ 前方塞車受阻！快移欄';
         tag.className = 'status-tag warn';
       } else if (inWheelWhip) {
-        tag.textContent = '🔥 最後100米・車輪鞭解鎖！狂按衝線！';
+        tag.textContent = '🔥 最後200米・車輪鞭解鎖！狂按衝線！';
         tag.className = 'status-tag boost';
       } else if (p.isFatigued) {
         tag.textContent = '💦 馬匹力弱，建議暫停打鞭';
@@ -1980,9 +2434,15 @@
         : r.vehicle === 'moto'
           ? ' <span class="style-pill" style="background:#ea580c">🏍️電單車・無獎金</span>'
           : '';
+      // 賽後揭曉外隊馬匹隱藏香港場地適性（刺客黑馬 / 遠征穩健 / 水土不服）！
+      const ovRevealBadge = (r.horse.isOverseas && r.horse.overseasCountry)
+        ? ` <span class="overseas-pill">${r.horse.overseasCountry.flag}外隊</span>` + (r.horse.overseasAdaptLabel
+          ? `<span class="overseas-adapt-pill is-${r.horse.overseasAdapt || 'normal'}">${r.horse.overseasAdaptLabel}</span>`
+          : '')
+        : '';
       const badge = (isMe ? ` <span class="style-pill" style="background:#0284c7">${isVehEntry ? '你駕駛' : '你策騎'}</span>`
                   : isOtherHuman ? ` <span class="style-pill" style="background:#059669">👤${r.humanPlayerName}</span>`
-                  : r.isBacked ? ' <span class="style-pill" style="background:#d97706">已投注</span>' : '') + vBadge;
+                  : r.isBacked ? ' <span class="style-pill" style="background:#d97706">已投注</span>' : '') + vBadge + ovRevealBadge;
       const jockeyCol = isMe ? `<strong>你 (${r.vehicle === 'f1' ? 'F1車手' : r.vehicle === 'moto' ? '重機車手' : '客串騎師'})</strong>`
                       : isOtherHuman ? `<strong>${r.humanPlayerName}</strong>`
                       : r.horse.jockey.name;
@@ -2115,12 +2575,16 @@
       }
 
       const vName = rep.vehicle === 'f1' ? '🏎️ F1跑車' : rep.vehicle === 'moto' ? '🏍️ 電單車' : `${mount.number}號「${mount.name}」`;
+      const ovBonus = Number(rep.overseasBonus) || 0;
+      const ovDetailTag = !isExhibition && mount.isOverseas
+        ? (ovBonus > 0 ? '・🌍受邀外隊奪冠加碼！' : rep.overseasMode === 'invited' ? '・🌍外隊受邀主戰' : '・💰買起外隊')
+        : '';
       state.profile.history.unshift({
         mode: 'jockey',
         raceLabel: `第${race.raceNumber}場 ${race.venue.shortName} ${race.distance}m`,
         detail: isExhibition
           ? `🤡 搞怪駕駛 ${vName} 獲第 ${rep.rank} 名 (純娛樂無獎金)`
-          : `策騎 ${mount.number}號「${mount.name}」獲第 ${rep.rank} 名 (評級 ${rep.grade})`,
+          : `策騎 ${mount.number}號「${mount.name}」獲第 ${rep.rank} 名 (評級 ${rep.grade}${ovDetailTag})`,
         net: isExhibition ? 0 : rep.totalEarn
       });
 
@@ -2129,7 +2593,9 @@
 
       const earnLine = isExhibition
         ? `<p style="font-size:0.84rem;color:#fca5a5;font-weight:700">🤡 搞怪娛樂模式（${vName}）：不設策騎費及獎金分成 ＝ <strong>$0</strong>（不計入正式勝場）</p>`
-        : `<p class="muted" style="font-size:0.84rem">策騎費 ${fmtMoney(rep.ridingFee)} + 獎金分成 ${fmtMoney(rep.prizeShare)} ＝ <strong style="color:#6ee7b7">+${fmtMoney(rep.totalEarn)}</strong></p>`;
+        : ovBonus > 0
+          ? `<p style="font-size:0.84rem;color:#fde68a;font-weight:800">👑 受邀外隊主戰奪冠！策騎費 ${fmtMoney(rep.ridingFee)} + 分成 ${fmtMoney(rep.prizeShare)} + 🌍 國際奪冠加碼 <strong style="color:#fbbf24">+${fmtMoney(ovBonus)}</strong> ＝ <strong style="color:#4ade80;font-size:0.98rem">+${fmtMoney(rep.totalEarn)}</strong></p>`
+          : `<p class="muted" style="font-size:0.84rem">策騎費 ${fmtMoney(rep.ridingFee)} + 獎金分成 ${fmtMoney(rep.prizeShare)} ＝ <strong style="color:#6ee7b7">+${fmtMoney(rep.totalEarn)}</strong></p>`;
 
       $('res-jockey-content').innerHTML = `
         <div class="jockey-grade-box">
@@ -2310,6 +2776,7 @@
         race: cleanRace,
         mode: rd.mode || 'betting',
         playerHorseNum: rd.playerHorseNum || null,
+        vehicleMap: rd.vehicleMap || {},
         betHorseNums: Array.isArray(rd.betHorseNums) ? rd.betHorseNums : [],
         frames: compactFrames,
         events: Array.isArray(rd.events) ? rd.events : [],
@@ -2664,10 +3131,12 @@
         state.viewingRaceIdx = state.currentRaceIdx;
         state.tickets = [];
         if (state.currentRaceIdx === 0) {
-          // 全新聯機賽日開始：重置客端對戰籌碼與過關單
+          // 全新聯機賽日開始：重置客端對戰籌碼、過關單與外隊邀請/買斷紀錄
           state.mpBalance = 10000;
           state.allUpTickets = [];
           state.allUpDraftLegs = [];
+          state.overseasBuyouts = {};
+          state.overseasInvites = {};
         }
         state.mpMyReady = false;
         const rm = HKMultiplayer.getRoom();
@@ -2800,6 +3269,32 @@
           state.engine.triggerAction(pid);
         }
       },
+      onMountRejected: (horseNum) => {
+        // 若兩名玩家於同一毫秒買起同一外隊馬而遭房主拒絕，立即原銀奉還並回復安全座騎！
+        const curRace = getCurrentRace();
+        if (curRace && horseNum) {
+          const key = getOverseasRaceKey(curRace);
+          const list = state.overseasBuyouts && state.overseasBuyouts[key];
+          if (Array.isArray(list)) {
+            const idx = list.findIndex(item => item.horseNum === Number(horseNum));
+            if (idx >= 0) {
+              const refunded = Number(list[idx].cost) || 0;
+              list.splice(idx, 1);
+              if (refunded > 0) {
+                setActiveBalance(getActiveBalance() + refunded);
+                updateTopbar();
+              }
+            }
+          }
+          const inv = state.overseasInvites && state.overseasInvites[key];
+          if (inv && inv.horseNum === Number(horseNum) && inv.status === 'accepted') {
+            inv.status = 'pending';
+          }
+          ensureUnlockedJockeyMount(curRace);
+          renderRaceCard();
+          renderJockeyPanel();
+        }
+      },
       onDayPodium: (rm) => {
         stopActiveRaceLoop();
         state.engine = null;
@@ -2887,8 +3382,9 @@
         const isMe = p.id === myId;
         const crown = p.isHost ? '👑 ' : '';
         const vTag = p.vehicle === 'f1' ? '・🏎️F1' : p.vehicle === 'moto' ? '・🏍️重機' : '';
+        const ovTag = p.overseasMode === 'invited' ? '・🌍受邀' : p.overseasMode === 'buyout' ? '・💰外隊' : '';
         const roleSub = rm.mode === 'jockey'
-          ? `座騎 #${p.mountNum || '-'}${vTag}`
+          ? `座騎 #${p.mountNum || '-'}${ovTag}${vTag}`
           : `籌碼 ${fmtMoney(p.balance ?? 10000)}${p.betCount > 0 ? `・${p.betCount}注` : ''}`;
         const readyHtml = p.isHost
           ? '<span class="mp-ready-ok">👑 房主就緒</span>'

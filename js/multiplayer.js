@@ -49,6 +49,7 @@ const HKMultiplayer = (() => {
     onRaceFinish: () => {},
     onGuestInput: () => {},
     onGuestAction: () => {},
+    onMountRejected: () => {},
     onDayPodium: () => {},
     onDisconnect: () => {}
   };
@@ -317,8 +318,11 @@ const HKMultiplayer = (() => {
           name: myName,
           isHost: true,
           ready: true,
-          mountNum: initialMeeting ? (initialMeeting.races[0].tipsterPicks[0] || 1) : 1,
+          mountNum: (initialMeeting && typeof HKData !== 'undefined' && typeof HKData.pickDefaultLocalHorseNum === 'function')
+            ? HKData.pickDefaultLocalHorseNum(initialMeeting.races[0])
+            : (initialMeeting ? (initialMeeting.races[0].tipsterPicks[0] || 1) : 1),
           vehicle: 'horse',
+          overseasMode: null,
           betCount: 0,
           pickedHorses: [],
           totalPrize: 0,
@@ -491,8 +495,13 @@ const HKMultiplayer = (() => {
       }
 
       const takenMounts = new Set(room.players.map(p => p.mountNum));
-      let defaultMount = 1;
-      while (takenMounts.has(defaultMount) && defaultMount < 12) defaultMount++;
+      const curRaceRef = room._meetingRef && room._meetingRef.races ? room._meetingRef.races[room.currentRaceIdx] : null;
+      let defaultMount = (curRaceRef && typeof HKData !== 'undefined' && typeof HKData.pickDefaultLocalHorseNum === 'function')
+        ? HKData.pickDefaultLocalHorseNum(curRaceRef, takenMounts)
+        : 1;
+      if (!curRaceRef) {
+        while (takenMounts.has(defaultMount) && defaultMount < 12) defaultMount++;
+      }
 
       const joinName = (msg.name || '玩家').trim().slice(0, 12) || '玩家';
       room.players.push({
@@ -502,6 +511,7 @@ const HKMultiplayer = (() => {
         ready: false,
         mountNum: defaultMount,
         vehicle: 'horse',
+        overseasMode: null,
         betCount: 0,
         pickedHorses: [],
         totalPrize: 0,
@@ -547,12 +557,19 @@ const HKMultiplayer = (() => {
       _syncRoomToAll();
     } else if (msg.type === 'pick_mount') {
       const num = Number(msg.horseNum);
+      const ovMode = (msg.overseasMode === 'invited' || msg.overseasMode === 'buyout') ? msg.overseasMode : null;
       const alreadyTaken = room.players.some(p => p.id !== pid && p.mountNum === num);
       if (alreadyTaken) {
-        _sendToPlayer(pid, { type: 'mount_rejected', reason: `${num}號馬已被其他玩家揀選，請改選另一匹座騎！` }, 1);
+        _sendToPlayer(pid, { type: 'mount_rejected', horseNum: num, reason: `${num}號馬已被其他玩家揀選，請改選另一匹座騎！` }, 1);
       } else {
         player.mountNum = num;
+        player.overseasMode = ovMode;
         _syncRoomToAll();
+        if (ovMode === 'invited') {
+          _emitRoomNotice(`📩 ${player.name} 獲外隊練馬師誠邀擔任 ${num}號主戰騎師！`);
+        } else if (ovMode === 'buyout') {
+          _emitRoomNotice(`💰 ${player.name} 斥資買起 ${num}號外隊強豪策騎權！`);
+        }
       }
     } else if (msg.type === 'pick_vehicle') {
       const v = (msg.vehicle === 'moto' || msg.vehicle === 'f1') ? msg.vehicle : 'horse';
@@ -704,6 +721,7 @@ const HKMultiplayer = (() => {
           if (room) callbacks.onRoomUpdate(room);
           callbacks.onRaceAdvance(msg.currentRaceIdx, msg.meetingSeq || (room ? room.meetingSeq : 1));
         } else if (msg.type === 'mount_rejected') {
+          callbacks.onMountRejected(msg.horseNum, msg.reason);
           alert(msg.reason);
         } else if (msg.type === 'race_start') {
           guestFinishedRaceIdx = -1;
@@ -849,6 +867,7 @@ const HKMultiplayer = (() => {
       room.currentRaceIdx = 0;
       room.dayFinished = false;
       room.phase = 'lobby';
+      const firstRace = meeting && Array.isArray(meeting.races) ? meeting.races[0] : null;
       const used = new Set();
       room.players.forEach((p, i) => {
         p.totalPrize = 0;
@@ -858,7 +877,10 @@ const HKMultiplayer = (() => {
         p.ready = p.isHost;
         p.betCount = 0;
         p.pickedHorses = [];
-        let mNum = i + 1;
+        p.overseasMode = null;
+        let mNum = (firstRace && typeof HKData !== 'undefined' && typeof HKData.pickDefaultLocalHorseNum === 'function')
+          ? HKData.pickDefaultLocalHorseNum(firstRace, used)
+          : (i + 1);
         while (used.has(mNum)) mNum++;
         used.add(mNum);
         p.mountNum = mNum;
@@ -898,13 +920,23 @@ const HKMultiplayer = (() => {
       const taken = new Set();
       room.players.forEach(p => {
         let m = p.mountNum || 1;
-        if (!race.horses.some(h => h.number === m) || taken.has(m)) {
-          const free = race.horses.find(h => !taken.has(h.number));
-          m = free ? free.number : 1;
+        const mHorse = race.horses.find(h => h.number === m);
+        const lockedOverseas = Boolean(mHorse && mHorse.isOverseas && !p.overseasMode);
+        if (!mHorse || taken.has(m) || lockedOverseas) {
+          const freeLocal = race.horses.find(h => !h.isOverseas && !taken.has(h.number));
+          const freeAny = race.horses.find(h => !taken.has(h.number));
+          m = freeLocal ? freeLocal.number : (freeAny ? freeAny.number : 1);
+          p.overseasMode = null;
         }
         taken.add(m);
         p.mountNum = m;
-        humanPlayers.push({ id: p.id, name: p.name, horseNum: m, vehicle: p.vehicle || 'horse' });
+        humanPlayers.push({
+          id: p.id,
+          name: p.name,
+          horseNum: m,
+          vehicle: p.vehicle || 'horse',
+          overseasMode: p.overseasMode || null
+        });
       });
     }
 
@@ -1018,7 +1050,10 @@ const HKMultiplayer = (() => {
       p.betCount = 0;
       p.pickedHorses = [];
       p.racePrizeDelta = 0;
-      let m = nextRace && nextRace.tipsterPicks[idx] ? nextRace.tipsterPicks[idx] : (idx + 1);
+      p.overseasMode = null;
+      let m = (nextRace && typeof HKData !== 'undefined' && typeof HKData.pickDefaultLocalHorseNum === 'function')
+        ? HKData.pickDefaultLocalHorseNum(nextRace, used)
+        : (nextRace && nextRace.tipsterPicks[idx] ? nextRace.tipsterPicks[idx] : (idx + 1));
       while (used.has(m)) m++;
       used.add(m);
       p.mountNum = m;
@@ -1034,8 +1069,9 @@ const HKMultiplayer = (() => {
   }
 
   // ==================== 通用 / 客端操作 API ====================
-  function pickMount(horseNum) {
+  function pickMount(horseNum, overseasMode = null) {
     if (!room) return false;
+    const ovMode = (overseasMode === 'invited' || overseasMode === 'buyout') ? overseasMode : null;
     if (role === 'host') {
       const taken = room.players.some(p => p.id !== myId && p.mountNum === horseNum);
       if (taken) {
@@ -1043,11 +1079,19 @@ const HKMultiplayer = (() => {
         return false;
       }
       const me = room.players.find(p => p.id === myId);
-      if (me) me.mountNum = horseNum;
+      if (me) {
+        me.mountNum = horseNum;
+        me.overseasMode = ovMode;
+      }
       _syncRoomToAll();
+      if (ovMode === 'invited') {
+        _emitRoomNotice(`📩 ${myName} 獲外隊練馬師誠邀擔任 ${horseNum}號主戰騎師！`);
+      } else if (ovMode === 'buyout') {
+        _emitRoomNotice(`💰 ${myName} 斥資買起 ${horseNum}號外隊強豪策騎權！`);
+      }
       return true;
     } else if (role === 'guest') {
-      _sendToHost({ type: 'pick_mount', horseNum }, 1);
+      _sendToHost({ type: 'pick_mount', horseNum, overseasMode: ovMode }, 1);
       return true;
     }
     return false;

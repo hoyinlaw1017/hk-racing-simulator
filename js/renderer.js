@@ -274,11 +274,11 @@ const HKRaceRenderer = (() => {
       // 9. 右上角真實馬場環形跑道小地圖
       this._drawMiniMap(ctx, W, engine);
 
-      // 9b. 橫向騎師視角最後 100 米「車輪鞭」解鎖熱血橫幅
+      // 9b. 橫向騎師視角最後 200 米「車輪鞭」解鎖熱血橫幅
       if (!engine.isReplay && engine.mode === 'jockey' && typeof engine.getPlayerRunner === 'function') {
         const pl = engine.getPlayerRunner();
         const plRem = pl ? (race.distance - pl.x) : 999;
-        if (pl && !pl.finished && plRem <= 100 && plRem > 0 && engine.phase !== 'countdown' && engine.phase !== 'gate_window') {
+        if (pl && !pl.finished && plRem <= 200 && plRem > 0 && engine.phase !== 'countdown' && engine.phase !== 'gate_window') {
           const pulse = 0.5 + 0.5 * Math.sin(engine.elapsedReal * 16);
           const bw = W < 520 ? 236 : 300;
           ctx.save();
@@ -292,7 +292,7 @@ const HKRaceRenderer = (() => {
           ctx.font = `bold ${W < 520 ? 11.5 : 13}px sans-serif`;
           ctx.textAlign = 'center';
           ctx.fillText(
-            W < 520 ? '🔥 最後100m 車輪鞭！狂按打鞭！' : '🔥 最後100米 車輪鞭解鎖！狂按 [Space] 必完美！',
+            W < 520 ? '🔥 最後200m 車輪鞭！狂按打鞭！' : '🔥 最後200米 車輪鞭解鎖！狂按 [Space] 必完美！',
             W * 0.5,
             34
           );
@@ -1614,9 +1614,9 @@ const HKRaceRenderer = (() => {
         ctx.fillText('⚠️ 前方受阻！按 ◀ / ▶ 移線望空', W * 0.5, 73);
       }
 
-      // 3b. 最後 100 米「車輪鞭」解鎖熱血橫幅 (免睇節奏狂按 Space 必出完美打鞭！)
+      // 3b. 最後 200 米「車輪鞭」解鎖熱血橫幅 (免睇節奏狂按 Space 必出完美打鞭！)
       const remDist = engine.race.distance - player.x;
-      if (!player.finished && remDist <= 100 && remDist > 0 && engine.phase !== 'countdown' && engine.phase !== 'gate_window') {
+      if (!player.finished && remDist <= 200 && remDist > 0 && engine.phase !== 'countdown' && engine.phase !== 'gate_window') {
         const pulse = 0.5 + 0.5 * Math.sin(engine.elapsedReal * 16);
         const by = player.isBoxed ? 88 : 54;
         const bw = W < 520 ? 236 : 300;
@@ -1630,7 +1630,7 @@ const HKRaceRenderer = (() => {
         ctx.font = `bold ${W < 520 ? 11.5 : 13}px sans-serif`;
         ctx.textAlign = 'center';
         ctx.fillText(
-          W < 520 ? '🔥 最後100m 車輪鞭！狂按打鞭！' : '🔥 最後100米 車輪鞭解鎖！狂按 [Space] 必完美！',
+          W < 520 ? '🔥 最後200m 車輪鞭！狂按打鞭！' : '🔥 最後200米 車輪鞭解鎖！狂按 [Space] 必完美！',
           W * 0.5,
           by + 20
         );

@@ -6,7 +6,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="theme-color" content="#062b21" />
   <title>香江駿馬｜香港賽馬模擬遊戲 (騎師模式 & 公眾下注)</title>
-  <link rel="stylesheet" href="css/style.css?v=23" />
+  <link rel="stylesheet" href="css/style.css?v=24" />
 </head>
 <body>
   <!-- 頂部導覽列 -->
@@ -57,7 +57,7 @@
       </div>
 
       <button id="btn-open-mp" class="btn-icon-text mp-nav-btn" title="建立或加入最多 4 人聯機房間">🌐 聯機</button>
-      <button id="btn-open-guide" class="btn-icon-text" title="查看完整玩法教學、最後100米車輪鞭與致勝攻略">📖 玩法攻略</button>
+      <button id="btn-open-guide" class="btn-icon-text" title="查看完整玩法教學、最後200米車輪鞭、外隊馬匹與致勝攻略">📖 玩法攻略</button>
       <button id="btn-import-replay-nav" class="btn-icon-text" title="匯入已下載的 .hkrace.json 賽事檔案觀看回放">🎞️ 匯入回放</button>
       <button id="btn-history" class="btn-icon-text" title="遊戲存檔備份還原與個人戰績紀錄">💾 存檔/紀錄</button>
       <button id="btn-voice-toggle" class="btn-icon-text active-pill" title="開啟/關閉廣東話現場旁述">🎙️ 旁述開</button>
@@ -335,6 +335,9 @@
               ℹ️ 根據香港賽馬會規例，出賽騎師不可於同場賽事進行投注。贏得名次將獲發策騎費及賽事獎金分成！
             </div>
 
+            <!-- 國際一級賽外隊馬匹：練馬師邀請函 / 外隊策騎權狀態面板 -->
+            <div id="jockey-overseas-box" class="overseas-panel-box hidden"></div>
+
             <div class="mount-preview" id="jockey-mount-preview">
               <!-- 由 JS 填入選中座騎 -->
             </div>
@@ -376,7 +379,7 @@
                 </button>
               </div>
               <div id="vehicle-exhibition-notice" class="vehicle-warn-banner hidden">
-                ⚠️ <strong>搞怪娛樂模式已啟用</strong>：本場將駕駛搞怪載具與馬匹同場競技，<strong>不會獲得策騎費、任何獎金分成，亦不計入正式騎師勝場</strong>！
+                ⚠️ <strong>搞怪娛樂模式已啟用</strong>：本場將駕駛搞怪載具與馬匹同場競技，<strong>不會獲得策騎費、任何獎金分成（含外隊奪冠加碼獎金），亦不計入正式騎師勝場</strong>！
               </div>
             </div>
 
@@ -384,7 +387,7 @@
               <h4>🎮 策騎操控說明 (第一人稱視角)</h4>
               <ul id="jockey-controls-list">
                 <li><kbd>Space</kbd> <strong>開閘反應 & 節奏打鞭</strong>：開閘瞬間按下搶先彈出；中段對準黃金區間打鞭加速。</li>
-                <li>🔥 <strong>最後 100 米「車輪鞭」解鎖</strong>：進入最後 100 米免睇節奏條且無上限，狂按 <kbd>Space</kbd> 必出完美打鞭，後上／中置馬爆發最強！</li>
+                <li>🔥 <strong>最後 200 米「車輪鞭」解鎖</strong>：進入最後 200 米免睇節奏條且無上限，狂按 <kbd>Space</kbd> 必出完美打鞭，後上／中置馬爆發最強！</li>
                 <li><kbd>←</kbd> <kbd>→</kbd> 或 <kbd>A</kbd> <kbd>D</kbd> <strong>左右移欄走位</strong>：香港右轉賽道向右貼近純白內欄慳位、向左移出外疊望空衝刺。</li>
                 <li><kbd>↑</kbd> / <kbd>W</kbd> <strong>推騎</strong> ・ <kbd>↓</kbd> / <kbd>S</kbd> <strong>收韁留力</strong>：躲於前馬後「遮擋」回氣更快，留力入直路後勁驚人！</li>
                 <li><kbd>V</kbd> <strong>即時切換視角</strong>：隨時於「第一人稱」與「橫向視角」之間切換。</li>
@@ -397,8 +400,9 @@
                 <button type="button" id="btn-jockey-guide-link" class="pro-tips-link">📖 完整攻略</button>
               </div>
               <ul class="pro-tips-list">
-                <li><strong>後上／中置馬</strong>：早中段貼右內欄用「🧘 收韁留力」躲馬後遮擋回氣，入直路 400m 向左拉出外疊望空「🔥 全力推騎」，最後 100m 狂按<strong>車輪鞭</strong>一舉反超！</li>
-                <li><strong>放頭／前置馬</strong>：捉準開閘響鈴即按 Space 搶欄，彎位貼實內欄避開蝕位，留少許體力頂住最後 100m 車輪鞭衝線！</li>
+                <li><strong>後上／中置馬</strong>：早中段貼右內欄用「🧘 收韁留力」躲馬後遮擋回氣，入直路 400m 向左拉出外疊望空「🔥 全力推騎」，最後 200m 狂按<strong>車輪鞭</strong>一舉反超！</li>
+                <li><strong>放頭／前置馬</strong>：捉準開閘響鈴即按 Space 搶欄，彎位貼實內欄避開蝕位，留少許體力頂住最後 200m 車輪鞭衝線！</li>
+                <li><strong>🌍 G1 外隊馬匹</strong>：紙面實力極強惟場地適性不明；可憑充裕結餘<strong>買起策騎權</strong>，或累計 <strong>3 場頭馬</strong>獲外隊練馬師免費誠邀出戰兼奪冠享巨額加碼獎金！</li>
               </ul>
             </div>
 
@@ -640,11 +644,22 @@
       <div class="modal-body">
         <div class="guide-sections">
           <div class="guide-card highlight">
-            <h4>🔥 全新王牌機制：最後 100 米「車輪鞭」解鎖！</h4>
+            <h4>🔥 王牌機制：最後 200 米「車輪鞭」解鎖！</h4>
             <ul>
-              <li>參照香港賽馬會實戰規例：當你策騎的座騎衝入<strong>最後 100 米</strong>時，畫面與打鞭鍵會燃起金紅光芒，自動解鎖<strong>「車輪鞭」</strong>！</li>
-              <li><strong>免睇節奏條、必出完美打鞭</strong>：最後 100 米毋須再對準節奏條中心，每次按下 <kbd>Space</kbd>（或手機打鞭鍵）皆 <strong>100% 判定完美爆發</strong>，且冷卻更短（0.26 秒）兼<strong>不受 12 鞭上限限制</strong>！</li>
-              <li><strong>後上／中置馬最強殺手鐧</strong>：早中段留力儲足體力，入最後 400 米望空推騎、最後 100 米狂按車輪鞭，後上馬與中置馬可獲得最高爆發加成（<code>1.158x</code> / <code>1.145x</code>），真正體驗如「金鎗六十」般一攻而破的快感！</li>
+              <li>參照香港賽馬會實戰規例並擴大最後衝刺決戰區：當你策騎的座騎衝入<strong>最後 200 米</strong>時，畫面與打鞭鍵會燃起金紅光芒，自動解鎖<strong>「車輪鞭」</strong>！</li>
+              <li><strong>免睇節奏條、必出完美打鞭</strong>：最後 200 米毋須再對準節奏條中心，每次按下 <kbd>Space</kbd>（或手機打鞭鍵）皆 <strong>100% 判定完美爆發</strong>，且冷卻更短（0.26 秒）兼<strong>不受 12 鞭上限限制</strong>！</li>
+              <li><strong>後上／中置馬最強殺手鐧</strong>：早中段留力儲足體力，入最後 400 米望空推騎、最後 200 米狂按車輪鞭，後上馬與中置馬可獲得最高爆發加成（<code>1.158x</code> / <code>1.145x</code>），真正體驗如香港馬王般一攻而破的快感！</li>
+            </ul>
+          </div>
+
+          <div class="guide-card highlight">
+            <h4>🌍 國際一級賽 (G1) 新玩法：外隊強豪壓境！</h4>
+            <ul>
+              <li>每場<strong>國際一級賽（G1）</strong>皆會迎來 2–4 匹來自日本 🇯🇵、愛爾蘭 🇮🇪、英國 🇬🇧、法國 🇫🇷、澳洲 🇦🇺 或阿聯酋 🇦🇪 的世界級<strong>外隊強豪</strong>！</li>
+              <li><strong>超強數值 × 場地適性不明</strong>：外隊馬匹紙面四維數值與評分冠絕同場，但對香港右轉草地與氣候的適應力賽前完全隱藏——有機會是<strong>「🔥 刺客黑馬」</strong>橫掃全場，亦有機會<strong>「🧳 水土不服・到此一遊」</strong>，賽後即時揭曉真相！</li>
+              <li><strong>固定主戰騎師 &amp; 兩大解鎖途徑</strong>：外隊馬配備固定海外主戰騎師（如莫雅、李慕華、川田將雅、戴圖理等），玩家一般無法選騎，除非：
+                <br>1. <strong>💰 買起策騎權</strong>：戶口結餘充裕時（約 $18,000–$36,000），可於排位表或馬匹檢視卡直接斥資買起本場策騎權！
+                <br>2. <strong>📩 熟練騎師免費受邀（奪冠加碼獎金！）</strong>：當騎師生涯頭馬累計達 <strong>3 場以上</strong>，外隊練馬師即有機會主動發函免費誠邀你擔任主戰騎師（頭馬越多受邀率越高，最高 90%）；若接受邀請並以正式賽馬成功奪冠，將額外獲發 <strong>+60% 獎金分成 ＋ $50,000 國際奪冠特別獎金</strong>！</li>
             </ul>
           </div>
 
@@ -658,7 +673,7 @@
             <div class="guide-style-grid">
               <div class="guide-style-item">
                 <strong style="color:#f87171">🔴 放頭跑法（Front）</strong>
-                捉緊開閘即搶貼右內欄領放，中段切回「自然順跑」省力，留足 30%+ 體力於最後 100 米車輪鞭頂住衝線。
+                捉緊開閘即搶貼右內欄領放，中段切回「自然順跑」省力，留足 30%+ 體力於最後 200 米車輪鞭頂住衝線。
               </div>
               <div class="guide-style-item">
                 <strong style="color:#fbbf24">🟠 前置跑法（Stalker）</strong>
@@ -666,11 +681,11 @@
               </div>
               <div class="guide-style-item">
                 <strong style="color:#60a5fa">🔵 中置跑法（Midfield）</strong>
-                早中段守住中游內欄遮擋省力，約 450 米提早移出中檔望空切「🔥 全力推騎」，末段爆發力極強！
+                早中段守住中游內欄遮擋省力，約 450 米提早移出中檔望空切「🔥 全力推騎」，最後 200 米車輪鞭爆發力極強！
               </div>
               <div class="guide-style-item">
                 <strong style="color:#c084fc">🟣 後上跑法（Closer）</strong>
-                前半程放心用「🧘 收韁留力」配遮擋蓄滿 80%+ 體力，入最後直路移出外疊望空「🔥 全力推騎」＋最後 100 米狂打車輪鞭！
+                前半程放心用「🧘 收韁留力」配遮擋蓄滿 80%+ 體力，入最後直路移出外疊望空「🔥 全力推騎」＋最後 200 米狂打車輪鞭！
               </div>
             </div>
           </div>
@@ -912,14 +927,14 @@
 
   <!-- 載入 MQTT.js (WSS 跨網絡實時聯機，免 NAT/防火牆阻擋) 與遊戲模組 -->
   <script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js" onerror="var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js';document.head.appendChild(s);"></script>
-  <script src="js/data.js?v=23"></script>
-  <script src="js/audio.js?v=23"></script>
-  <script src="js/commentary.js?v=23"></script>
-  <script src="js/betting.js?v=23"></script>
-  <script src="js/engine.js?v=23"></script>
-  <script src="js/renderer.js?v=23"></script>
-  <script src="js/replay.js?v=23"></script>
-  <script src="js/multiplayer.js?v=23"></script>
-  <script src="js/app.js?v=23"></script>
+  <script src="js/data.js?v=24"></script>
+  <script src="js/audio.js?v=24"></script>
+  <script src="js/commentary.js?v=24"></script>
+  <script src="js/betting.js?v=24"></script>
+  <script src="js/engine.js?v=24"></script>
+  <script src="js/renderer.js?v=24"></script>
+  <script src="js/replay.js?v=24"></script>
+  <script src="js/multiplayer.js?v=24"></script>
+  <script src="js/app.js?v=24"></script>
 </body>
 </html>

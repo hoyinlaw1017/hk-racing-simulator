@@ -319,10 +319,23 @@ const HKCommentary = (() => {
     preRaceIntro(race, backedNums = [], mpContext = null, localPlayerId = null) {
       const fav = race.horses.find(h => h.isFavourite) || race.horses[0];
       let extra = `大熱門係${fav.number}號${fav.name}，獨贏${HKData.formatOddsStr(fav.winOdds)}倍。`;
+      const overseasHorses = race.horses.filter(h => h.isOverseas);
+      let overseasNote = '';
+      if (overseasHorses.length > 0) {
+        const countries = Array.from(new Set(overseasHorses.map(h => h.overseasCountry && h.overseasCountry.name).filter(Boolean)));
+        overseasNote = `今場國際一級賽更有來自${countries.join('、')}共${overseasHorses.length}匹外隊強豪壓境，場地適性未明隨時誕生刺客黑馬！`;
+      }
 
       if (mpContext && mpContext.soloVehicle && (mpContext.soloVehicle === 'moto' || mpContext.soloVehicle === 'f1')) {
         const vLabel = mpContext.soloVehicle === 'f1' ? '一架F1方程式跑車' : '一架重型電單車';
         extra = `嘩不得了呀！跑道上竟然駛入${vLabel}同全場駿馬同場競技，今場屬搞怪娛樂賽不設獎金，各位觀眾拭目以待！`;
+      } else if (mpContext && mpContext.soloOverseasMode && mpContext.horseNum) {
+        const mh = race.horses.find(x => x.number === mpContext.horseNum);
+        if (mh && mh.isOverseas) {
+          extra = mpContext.soloOverseasMode === 'invited'
+            ? `今場焦點係你獲${mh.overseasCountry.name}練馬師${mh.trainer}誠邀執韁，策騎外隊強豪${mh.number}號${mh.name}衝擊豐厚奪冠獎金！`
+            : `你斥資買起${mh.overseasCountry.name}外隊強豪${mh.number}號${mh.name}嘅策騎權，睇下今場係咪刺客黑馬！`;
+        }
       } else if (mpContext && mpContext.mode === 'jockey' && Array.isArray(mpContext.humanPlayers) && mpContext.humanPlayers.length > 1) {
         const list = mpContext.humanPlayers.slice(0, 4).map(hp => {
           const h = race.horses.find(x => x.number === hp.horseNum);
@@ -349,7 +362,7 @@ const HKCommentary = (() => {
         }
       }
       return resolveForViewer(
-        `歡迎收睇${race.venue.shortName}第${race.raceNumber}場，${race.name}，途程${race.distance}米，場地${race.going.name}。${extra}所有馬匹已經入閘，準備開跑！`,
+        `歡迎收睇${race.venue.shortName}第${race.raceNumber}場，${race.name}，途程${race.distance}米，場地${race.going.name}。${overseasNote}${extra}所有馬匹已經入閘，準備開跑！`,
         localPlayerId
       );
     },
@@ -474,6 +487,9 @@ const HKCommentary = (() => {
       const backerTail = Array.isArray(winnerBackers) && winnerBackers.length > 0
         ? `恭喜${winnerBackers.map(b => (b && typeof b === 'object' && b.id ? makePlayerToken('PLAYER', b.id, b.name) : b)).join('、')}買中頭馬！`
         : '';
+      if (winner.isOverseas && winner.overseasCountry) {
+        return `過終點啦！來自${winner.overseasCountry.name}嘅外隊強豪${winner.number}號${winner.name}遠征香江成功，${jockeyStr}，以${marginStr}勇奪冠軍！${backerTail}`;
+      }
       return `過終點啦！冠軍係${winner.number}號${winner.name}，${jockeyStr}，以${marginStr}勝出呢場賽事！${backerTail}`;
     },
 

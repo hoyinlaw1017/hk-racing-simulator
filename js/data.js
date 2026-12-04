@@ -158,14 +158,21 @@ const HKData = (() => {
         : (Math.random() < 0.25 ? 'st_dirt' : 'st_turf');
       const venueObj = VENUES.find(v => v.id === venueId);
       const distance = pick(venueObj.distances);
-      // 隨機班次 (G3 盃賽約 15% 機率出現)
-      const clsObj = Math.random() < 0.15
-        ? RANDOM_CLASS_POOL[5]
-        : pick(RANDOM_CLASS_POOL.slice(0, 5));
+      // 隨機班次 (沙田草地 1200m+ 約 12% 機率升級為國際一級賽 G1，迎來外隊馬匹壓境；G3 約 15%)
+      let clsObj;
+      if (!isHV && venueId === 'st_turf' && distance >= 1200 && Math.random() < 0.12) {
+        clsObj = { cls: '國際一級賽', tag: 'G1', minRating: 108, maxRating: 134, prize: 24000000 };
+      } else {
+        clsObj = Math.random() < 0.15
+          ? RANDOM_CLASS_POOL[5]
+          : pick(RANDOM_CLASS_POOL.slice(0, 5));
+      }
 
       // 依真實途程決定精準賽事後綴，杜絕名稱與途程不符
       let distSuffix = '讓賽';
-      if (venueId === 'st_dirt') {
+      if (clsObj.tag === 'G1') {
+        distSuffix = distance <= 1200 ? '國際短途錦標' : distance === 1600 ? '國際一哩錦標' : distance >= 2000 ? '國際大賽盃' : '國際一級錦標';
+      } else if (venueId === 'st_dirt') {
         distSuffix = distance <= 1200 ? '泥地短途讓賽' : '全天候泥地讓賽';
       } else if (venueId === 'st_turf' && distance === 1000) {
         distSuffix = clsObj.tag === 'G3' ? '直路短途盃' : '直路讓賽';
@@ -250,6 +257,37 @@ const HKData = (() => {
   const TRAINERS = [
     '蔡約翰', '沈集成', '呂健威', '羅富全', '告東尼', '方嘉柏',
     '姚本輝', '大衛希斯', '伍鵬志', '廖康銘', '賀賢', '黎昭昇'
+  ];
+
+  // ==================== 國際一級賽 (G1) 外隊遠征馬匹系統 ====================
+  // 外隊強豪紙面實力驚人，惟香港場地適性不明（30% 刺客黑馬爆發 / 30% 正常遠征 / 40% 水土不服到此一遊）！
+  // 配備固定主戰騎師，一般無法選騎；惟結餘足夠買起策騎權，或熟練騎師 (累計 >= 3 冠) 獲外隊練馬師誠邀出戰奪冠享巨額加碼獎金！
+  const OVERSEAS_VETERAN_WINS = 3;
+
+  const OVERSEAS_RAIDER_POOL = [
+    { name: '春秋分曉', country: { code: 'JPN', name: '日本', flag: '🇯🇵' }, trainer: '木村哲也', jockey: { name: '李慕華', eng: 'C. Lemaire', skill: 96, gateSkill: 93, whipSkill: 96, winRate: '24.8%', isOverseasJockey: true } },
+    { name: '自由島嶼', country: { code: 'JPN', name: '日本', flag: '🇯🇵' }, trainer: '中內田充正', jockey: { name: '川田將雅', eng: 'Y. Kawada', skill: 95, gateSkill: 92, whipSkill: 95, winRate: '23.1%', isOverseasJockey: true } },
+    { name: '勝局在望', country: { code: 'JPN', name: '日本', flag: '🇯🇵' }, trainer: '友道康夫', jockey: { name: '武豐', eng: 'Y. Take', skill: 94, gateSkill: 91, whipSkill: 94, winRate: '18.6%', isOverseasJockey: true } },
+    { name: '麗冠花環', country: { code: 'JPN', name: '日本', flag: '🇯🇵' }, trainer: '矢作芳人', jockey: { name: '坂井瑠星', eng: 'R. Sakai', skill: 93, gateSkill: 92, whipSkill: 93, winRate: '17.4%', isOverseasJockey: true } },
+    { name: '先見之明', country: { code: 'JPN', name: '日本', flag: '🇯🇵' }, trainer: '堀宣行', jockey: { name: '莫雷拉', eng: 'J. Moreira', skill: 96, gateSkill: 94, whipSkill: 96, winRate: '22.9%', isOverseasJockey: true } },
+    { name: '星映天下', country: { code: 'JPN', name: '日本', flag: '🇯🇵' }, trainer: '高柳瑞樹', jockey: { name: '戶崎圭太', eng: 'K. Tosaki', skill: 92, gateSkill: 90, whipSkill: 92, winRate: '16.5%', isOverseasJockey: true } },
+    { name: '多產巨匠', country: { code: 'IRE', name: '愛爾蘭', flag: '🇮🇪' }, trainer: '岳伯仁', jockey: { name: '莫雅', eng: 'R. Moore', skill: 97, gateSkill: 93, whipSkill: 97, winRate: '25.2%', isOverseasJockey: true } },
+    { name: '盧森堡號', country: { code: 'IRE', name: '愛爾蘭', flag: '🇮🇪' }, trainer: '岳伯仁', jockey: { name: '許覺能', eng: 'S. Heffernan', skill: 91, gateSkill: 89, whipSkill: 92, winRate: '15.2%', isOverseasJockey: true } },
+    { name: '喜菲皇女', country: { code: 'GB', name: '英國', flag: '🇬🇧' }, trainer: '艾柏賓', jockey: { name: '布宜學', eng: 'W. Buick', skill: 95, gateSkill: 92, whipSkill: 95, winRate: '22.4%', isOverseasJockey: true } },
+    { name: '威國之榮', country: { code: 'GB', name: '英國', flag: '🇬🇧' }, trainer: '高仕登', jockey: { name: '戴圖理', eng: 'F. Dettori', skill: 95, gateSkill: 91, whipSkill: 96, winRate: '21.8%', isOverseasJockey: true } },
+    { name: '浪接浪潮', country: { code: 'GB', name: '英國', flag: '🇬🇧' }, trainer: '郗國思', jockey: { name: '馬昆', eng: 'T. Marquand', skill: 92, gateSkill: 90, whipSkill: 93, winRate: '17.1%', isOverseasJockey: true } },
+    { name: '真強無敵', country: { code: 'FR', name: '法國', flag: '🇫🇷' }, trainer: '費伯華', jockey: { name: '巴米高', eng: 'M. Barzalona', skill: 94, gateSkill: 91, whipSkill: 94, winRate: '20.5%', isOverseasJockey: true } },
+    { name: '容後再決', country: { code: 'FR', name: '法國', flag: '🇫🇷' }, trainer: '葛威法', jockey: { name: '紀仁安', eng: 'M. Guyon', skill: 93, gateSkill: 90, whipSkill: 93, winRate: '19.3%', isOverseasJockey: true } },
+    { name: '滿志雄心', country: { code: 'AUS', name: '澳洲', flag: '🇦🇺' }, trainer: '華禮納', jockey: { name: '韋紀力', eng: 'C. Williams', skill: 93, gateSkill: 92, whipSkill: 94, winRate: '18.9%', isOverseasJockey: true } },
+    { name: '樂觀派對', country: { code: 'AUS', name: '澳洲', flag: '🇦🇺' }, trainer: '馬漢雅', jockey: { name: '連達文', eng: 'D. Lane', skill: 94, gateSkill: 92, whipSkill: 94, winRate: '20.1%', isOverseasJockey: true } },
+    { name: '杜拜威勢', country: { code: 'UAE', name: '阿聯酋', flag: '🇦🇪' }, trainer: '蘇萊', jockey: { name: '杜俊誠', eng: 'J. Doyle', skill: 93, gateSkill: 90, whipSkill: 93, winRate: '18.4%', isOverseasJockey: true } }
+  ];
+
+  const OVERSEAS_TRACKWORK_NOTES = [
+    '沙田檢疫馬房草地快踱，步姿高雅具世界級氣勢，惟首次跑香港右轉跑道，場地適性未明！',
+    '海外一級賽冠軍級強豪！檢疫操練收身理想，但是否適應沙田草地及本地氣候仍是未知數。',
+    '長途空運抵港後晨課走勢暢順，紙面實力冠絕同場，隨時成刺客黑馬，亦可能水土不服！',
+    '主戰騎師親臨沙田考驗草地快跳，反應銳利，惟外隊遠征香港場地適應力難以預料。'
   ];
 
   // 綵衣配色與花紋
@@ -426,16 +464,44 @@ const HKData = (() => {
     // 確保每場都有齊放頭／前置／中置／後上馬匹，形成真實步速層次（避免全場無放頭馬導致後上馬被迫領放）
     const balancedStyles = shuffle(Array.from({ length: numHorses }, (_, idx) => RUNNING_STYLES[idx % RUNNING_STYLES.length]));
 
+    // 國際一級賽 (G1) 專屬：隨機引入 2–4 匹高評分外隊強豪 (配固定主戰騎師，隱藏香港場地適性！)
+    const isG1Race = raceClassObj.tag === 'G1';
+    const overseasSlotMap = new Map();
+    if (isG1Race) {
+      const ovCount = Math.min(Math.max(2, Math.floor(numHorses * 0.33)), randInt(2, 4));
+      const pickedIndices = shuffle(Array.from({ length: numHorses }, (_, idx) => idx)).slice(0, ovCount);
+      const ovCandidates = shuffle(OVERSEAS_RAIDER_POOL);
+      const usedJockeyNames = new Set();
+      let cPtr = 0;
+      pickedIndices.forEach(slotIdx => {
+        while (cPtr < ovCandidates.length && usedJockeyNames.has(ovCandidates[cPtr].jockey.name)) cPtr++;
+        if (cPtr < ovCandidates.length) {
+          usedJockeyNames.add(ovCandidates[cPtr].jockey.name);
+          overseasSlotMap.set(slotIdx, ovCandidates[cPtr]);
+          cPtr++;
+        }
+      });
+    }
+
     const horses = [];
 
     for (let i = 0; i < numHorses; i++) {
       const num = i + 1;
-      const rating = randInt(raceClassObj.minRating, raceClassObj.maxRating);
-      const jockey = jockeys[i];
-      const trainer = pick(TRAINERS);
+      const ovSpec = overseasSlotMap.get(i) || null;
+      const isOverseas = Boolean(ovSpec);
+      let rating = randInt(raceClassObj.minRating, raceClassObj.maxRating);
+      if (isOverseas) {
+        // 外隊馬匹通常具備世界級頂尖評分
+        rating = Math.min(138, Math.max(raceClassObj.minRating + 6, randInt(raceClassObj.minRating + 6, raceClassObj.maxRating + 3)));
+      }
+      const jockey = isOverseas ? { ...ovSpec.jockey } : jockeys[i];
+      const trainer = isOverseas ? ovSpec.trainer : pick(TRAINERS);
       const style = balancedStyles[i];
       const coat = pick(COAT_COLORS);
-      const paddock = pickWeightedPaddock();
+      // 外隊馬匹沙圈大多顯現強豪風範（不洩露隱藏場地水土適應結果）
+      const paddock = isOverseas
+        ? pick(PADDOCK_NOTES.slice(0, 5))
+        : pickWeightedPaddock();
       const silk = {
         id: `s${raceNumber}_${num}_${Math.floor(Math.random() * 9999)}`,
         primary: palettes[i % palettes.length].primary,
@@ -444,38 +510,73 @@ const HKData = (() => {
         pattern: pick(SILK_PATTERNS)
       };
 
-      // 根據評分計算負磅 (115 - 135 磅)，評分越高負磅越重，減磅見習騎師扣減
-      const ratingNorm = (rating - raceClassObj.minRating) / Math.max(1, raceClassObj.maxRating - raceClassObj.minRating);
-      let weight = Math.round(116 + ratingNorm * 19);
-      if (jockey.claim) weight = Math.max(113, weight - jockey.claim);
+      // 根據評分計算負磅 (115 - 135 磅)，評分越高負磅越重，減磅見習騎師扣減；國際一級賽採平磅制 (約 126 磅)
+      const ratingNorm = Math.min(1.15, (rating - raceClassObj.minRating) / Math.max(1, raceClassObj.maxRating - raceClassObj.minRating));
+      let weight = isG1Race ? 126 : Math.round(116 + ratingNorm * 19);
+      if (!isOverseas && jockey.claim) weight = Math.max(113, weight - jockey.claim);
 
-      // 統一馬匹能力模型：以評分作核心基礎 + 沙圈狀態 statMod 直接反映在紙面四維參數 + 跑法專屬特性，確保紙面與實戰高度一致！
-      const baseAbility = 69 + ratingNorm * 15 + rand(-3.0, 3.0);
+      // 統一馬匹能力模型：外隊強豪具備顯著較高的紙面數值 (+3.8~+6.0)，經 1000 場模擬校準令本地名駒 (~56%) 與外隊 (~44%) 分庭抗禮！
+      const overseasPowerBoost = isOverseas ? rand(3.8, 6.0) : 0;
+      const baseAbility = 69 + Math.min(1, ratingNorm) * 15 + overseasPowerBoost + rand(-2.8, 2.8);
       const pMod = paddock.statMod || 0;
-      const speed = Math.round(Math.min(98, Math.max(60,
-        baseAbility + pMod + (style.id === 'front' ? 3 : style.id === 'stalker' ? 2 : style.id === 'closer' ? -1 : 0) + rand(-3, 3)
+      const statCap = isOverseas ? 99 : 98;
+      const statMin = isOverseas ? 76 : 60;
+      const speed = Math.round(Math.min(statCap, Math.max(statMin,
+        baseAbility + pMod + (style.id === 'front' ? 3 : style.id === 'stalker' ? 2 : style.id === 'closer' ? -1 : 0) + rand(-2.5, 2.5)
       )));
-      const stamina = Math.round(Math.min(98, Math.max(60,
-        baseAbility + pMod + (distance >= 1600 ? 2 : 0) + (style.id === 'closer' ? 4 : style.id === 'midfield' ? 3 : style.id === 'stalker' ? 1 : -1) + rand(-3, 3)
+      const stamina = Math.round(Math.min(statCap, Math.max(statMin,
+        baseAbility + pMod + (distance >= 1600 ? 2 : 0) + (style.id === 'closer' ? 4 : style.id === 'midfield' ? 3 : style.id === 'stalker' ? 1 : -1) + rand(-2.5, 2.5)
       )));
-      const accel = Math.round(Math.min(98, Math.max(60,
-        baseAbility + pMod + (style.id === 'closer' ? 7 : style.id === 'midfield' ? 4 : style.id === 'stalker' ? 1 : -2) + rand(-3, 3)
+      const accel = Math.round(Math.min(statCap, Math.max(statMin,
+        baseAbility + pMod + (style.id === 'closer' ? 7 : style.id === 'midfield' ? 4 : style.id === 'stalker' ? 1 : -2) + rand(-2.5, 2.5)
       )));
-      const gate = Math.round(Math.min(98, Math.max(58,
-        (jockey.gateSkill * 0.35 + baseAbility * 0.65) + pMod * 0.6 + (style.id === 'front' ? 7 : style.id === 'stalker' ? 3 : style.id === 'closer' ? -6 : -2) + rand(-3, 3)
+      const gate = Math.round(Math.min(statCap, Math.max(isOverseas ? 70 : 58,
+        (jockey.gateSkill * 0.35 + baseAbility * 0.65) + pMod * 0.6 + (style.id === 'front' ? 7 : style.id === 'stalker' ? 3 : style.id === 'closer' ? -6 : -2) + rand(-2.5, 2.5)
       )));
-      const trackwork = buildConsistentTrackwork({ speed, stamina, accel, gate }, style, paddock);
+      const trackwork = isOverseas
+        ? pick(OVERSEAS_TRACKWORK_NOTES)
+        : buildConsistentTrackwork({ speed, stamina, accel, gate }, style, paddock);
 
-      // 場地與掛牌適應性 (收窄隱藏浮動避免莫名反超紙面參數，且擅跑/一般於馬匹檢視卡透明標示)
-      const prefSurface = Math.random() < 0.78 ? venue.surface : (venue.surface === 'turf' ? 'dirt' : 'turf');
-      const surfaceFit = prefSurface === venue.surface ? rand(1.00, 1.022) : rand(0.968, 0.988);
-      const goingFit = rand(0.988, 1.012);
+      // 場地與掛牌適應性：本地馬公開透明；外隊馬隱藏實際適性 (30% 刺客黑馬 / 30% 正常遠征 / 40% 到此一遊)！
+      let surfaceFit = 1.0;
+      let goingFit = 1.0;
+      let overseasAdapt = null;
+      let overseasFit = 1.0;
+      let overseasStamMult = 1.0;
+      let overseasAdaptLabel = null;
+      let overseasBuyoutCost = 0;
+
+      if (isOverseas) {
+        const adaptRoll = Math.random();
+        if (adaptRoll < 0.30) {
+          overseasAdapt = 'assassin';
+          overseasFit = rand(1.000, 1.016);
+          overseasStamMult = 1.05;
+          overseasAdaptLabel = '🔥 刺客黑馬・極擅香江';
+        } else if (adaptRoll < 0.60) {
+          overseasAdapt = 'normal';
+          overseasFit = rand(0.972, 0.990);
+          overseasStamMult = 0.99;
+          overseasAdaptLabel = '✈️ 遠征穩健・正常發揮';
+        } else {
+          overseasAdapt = 'tourist';
+          overseasFit = rand(0.925, 0.955);
+          overseasStamMult = 0.87;
+          overseasAdaptLabel = '🧳 水土不服・到此一遊';
+        }
+        // 買起外隊策騎權費用：$18,000 ~ $36,000（依外隊評分與聲勢計算）
+        overseasBuyoutCost = Math.round(Math.max(18000, Math.min(36000, 16000 + (rating - 110) * 750)) / 1000) * 1000;
+      } else {
+        const prefSurface = Math.random() < 0.78 ? venue.surface : (venue.surface === 'turf' ? 'dirt' : 'turf');
+        surfaceFit = prefSurface === venue.surface ? rand(1.00, 1.022) : rand(0.968, 0.988);
+        goingFit = rand(0.988, 1.012);
+      }
       const draw = draws[i];
 
       // 檔位影響 (跑馬地內檔更有利)
       const drawBonus = (1 - (draw - 1) / Math.max(1, numHorses - 1)) * (venue.turnTightness * 3.5);
 
-      // 綜合實力評分 (與 engine.js 實際物理公式權重精準對齊，反映真實實力同時保留爆冷空間)
+      // 綜合實力評分 (公眾賠率模型：外隊馬不洩露隱藏適性，僅按其紙面頂級實力＋外隊名氣開出賠率！)
       const powerScore =
         speed * 0.36 +
         stamina * (distance >= 1600 ? 0.30 : 0.22) +
@@ -485,19 +586,18 @@ const HKData = (() => {
         (weight - 122) * 0.24 +
         drawBonus +
         paddock.bonus * 1.5 +
-        (surfaceFit - 1) * 110 +
-        (goingFit - 1) * 60;
+        (isOverseas ? rand(-1.5, 1.8) : ((surfaceFit - 1) * 110 + (goingFit - 1) * 60));
 
-      // 生成近績 (例如 "1-3-2-5")
-      const formStrength = Math.max(0, Math.min(1, (powerScore - 68) / 28));
+      // 生成近績 (外隊強豪在原居地往往戰績彪炳，例如 "1-1-2-1")
+      const formStrength = isOverseas ? 0.88 : Math.max(0, Math.min(1, (powerScore - 68) / 28));
       const recentForm = Array.from({ length: 4 }, () => {
-        const expected = Math.round(1 + (1 - formStrength) * (numHorses - 2) + rand(-3.2, 3.2));
+        const expected = Math.round(1 + (1 - formStrength) * (numHorses - 2) + rand(isOverseas ? -1.4 : -3.2, isOverseas ? 2.2 : 3.2));
         return Math.max(1, Math.min(numHorses, expected));
       });
 
       horses.push({
         number: num,
-        name: names[i],
+        name: isOverseas ? ovSpec.name : names[i],
         rating,
         weight,
         draw,
@@ -513,6 +613,14 @@ const HKData = (() => {
         surfaceFit,
         goingFit,
         powerScore,
+        // 外隊馬匹專屬屬性
+        isOverseas,
+        overseasCountry: isOverseas ? ovSpec.country : null,
+        overseasAdapt,
+        overseasFit,
+        overseasStamMult,
+        overseasAdaptLabel,
+        overseasBuyoutCost,
         // 賠率稍後統一以彩池模型計算
         winOdds: 5.0,
         placeOdds: 2.0,
@@ -657,6 +765,22 @@ const HKData = (() => {
     return `${lengths.toFixed(1)}馬位`;
   }
 
+  // 挑選預設本地可策騎馬匹 (絕不預設選中已鎖定的外隊馬匹！)
+  function pickDefaultLocalHorseNum(race, excludeSet = null) {
+    if (!race || !Array.isArray(race.horses) || race.horses.length === 0) return 1;
+    const isAllowed = (h) => h && !h.isOverseas && (!excludeSet || !excludeSet.has(h.number));
+    if (Array.isArray(race.tipsterPicks)) {
+      for (const num of race.tipsterPicks) {
+        const h = race.horses.find(x => x.number === num);
+        if (isAllowed(h)) return h.number;
+      }
+    }
+    const localFree = race.horses.find(isAllowed);
+    if (localFree) return localFree.number;
+    const anyFree = race.horses.find(h => !excludeSet || !excludeSet.has(h.number));
+    return anyFree ? anyFree.number : race.horses[0].number;
+  }
+
   return {
     VENUES,
     MEETING_TEMPLATES,
@@ -664,9 +788,11 @@ const HKData = (() => {
     RACE_CLASSES,
     JOCKEYS,
     RUNNING_STYLES,
+    OVERSEAS_VETERAN_WINS,
     COMMENTARY,
     generateRace,
     generateRaceMeeting,
+    pickDefaultLocalHorseNum,
     tickOdds,
     renderSilkSVG,
     formatOddsStr,

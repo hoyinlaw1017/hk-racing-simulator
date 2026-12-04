@@ -38,15 +38,17 @@ const HKRaceEngine = (() => {
       this.onWhipFeedback = options.onWhipFeedback || (() => {});
       this.onRemoteFeedback = options.onRemoteFeedback || (() => {});
 
-      // 多人聯機騎師控制器表 (單人模式時自動建立 local 單一控制器，支援搞怪載具 horse | moto | f1)
+      // 多人聯機騎師控制器表 (單人模式時自動建立 local 單一控制器，支援搞怪載具 horse | moto | f1 及外隊策騎模式 invited | buyout)
       const defaultVehicle = (options.vehicleType === 'moto' || options.vehicleType === 'f1') ? options.vehicleType : 'horse';
+      const defaultOverseasMode = options.overseasMode || null;
       const humanList = Array.isArray(options.humanPlayers) && options.humanPlayers.length > 0
         ? options.humanPlayers.map(hp => ({
             ...hp,
-            vehicle: (hp.vehicle === 'moto' || hp.vehicle === 'f1') ? hp.vehicle : 'horse'
+            vehicle: (hp.vehicle === 'moto' || hp.vehicle === 'f1') ? hp.vehicle : 'horse',
+            overseasMode: hp.overseasMode || null
           }))
         : (this.mode === 'jockey' && this.playerHorseNum
-          ? [{ id: this.localPlayerId, name: '你', horseNum: this.playerHorseNum, vehicle: defaultVehicle }]
+          ? [{ id: this.localPlayerId, name: '你', horseNum: this.playerHorseNum, vehicle: defaultVehicle, overseasMode: defaultOverseasMode }]
           : []);
       this.humanPlayers = humanList;
       this.controllers = {};
@@ -56,6 +58,7 @@ const HKRaceEngine = (() => {
           name: hp.name || '騎師',
           horseNum: hp.horseNum,
           vehicle: hp.vehicle || 'horse',
+          overseasMode: hp.overseasMode || null,
           input: { up: false, down: false, hold: false, urge: false },
           whipCooldown: 0,
           whipsUsed: 0,
@@ -220,9 +223,17 @@ const HKRaceEngine = (() => {
           (horse.jockey.skill - 80) * 0.011 -
           weightPenalty;
 
-        let maxSpeed = baseTopSpeed * going.speedMod * horse.surfaceFit * horse.goingFit * paddockSpdMult;
+        // 外隊馬匹採用隱藏香港場地適性 (刺客黑馬爆發 vs 水土不服到此一遊)；本地馬沿用透明場地/掛牌適性
+        const trackAdaptSpeedMult = horse.isOverseas
+          ? (typeof horse.overseasFit === 'number' ? horse.overseasFit : 1.0)
+          : (horse.surfaceFit * horse.goingFit);
+        const trackAdaptStamMult = horse.isOverseas
+          ? (typeof horse.overseasStamMult === 'number' ? horse.overseasStamMult : 1.0)
+          : 1.0;
+
+        let maxSpeed = baseTopSpeed * going.speedMod * trackAdaptSpeedMult * paddockSpdMult;
         // 體力上限 & 耐力消耗效率 (耐力 90 分真正具備持久鐵肺，與耐力 65 分有顯著差別！)
-        let maxStamina = (82 + (horse.stats.stamina - 60) * 1.45) * going.staminaMod * paddockStamMult;
+        let maxStamina = (82 + (horse.stats.stamina - 60) * 1.45) * going.staminaMod * paddockStamMult * trackAdaptStamMult;
         let stamEff = Math.max(0.76, Math.min(1.18, 1.14 - ((horse.stats.stamina - 60) / 38) * 0.34));
         // 加速度與爆發力
         let accelPower = 0.85 + (horse.stats.accel - 60) * 0.016;
@@ -399,11 +410,11 @@ const HKRaceEngine = (() => {
         }
       }
 
-      // 3. 比賽途中：節奏打鞭衝刺 (進入最後 100 米解鎖「車輪鞭」：無須管節奏條，按 Space 即 100% 完美加速，且不受 12 鞭上限限制，更利後上／中置馬爆發！)
+      // 3. 比賽途中：節奏打鞭衝刺 (進入最後 200 米解鎖「車輪鞭」：無須管節奏條，按 Space 即 100% 完美加速，且不受 12 鞭上限限制，更利後上／中置馬爆發！)
       if (this.phase === 'running' || this.phase === 'photo_slowmo') {
         if (ctrl.whipCooldown > 0) return null;
         const remaining = this.race.distance - runner.x;
-        const inWheelWhipZone = remaining <= 100 && remaining > 0;
+        const inWheelWhipZone = remaining <= 200 && remaining > 0;
         const whipEff = runner.stamEff || 1.0;
 
         // 搞怪載具專屬：電單車氮氣噴射 / F1 DRS+ERS 渦輪全開 (毋須睇節奏條，隨時加速狂飆！)
@@ -428,8 +439,8 @@ const HKRaceEngine = (() => {
           return emitFeedback('whip', {
             type: 'perfect',
             text: isF1
-              ? (inWheelWhipZone ? '🏎️🔥 最後100米 DRS+ERS 終極超頻！' : '🏎️⚡ DRS 開啟！ERS 渦輪全開！')
-              : (inWheelWhipZone ? '🏍️🔥 最後100米 紅線全油門狂飆！' : '🏍️🔥 催盡油門！氮氣噴射！')
+              ? (inWheelWhipZone ? '🏎️🔥 最後200米 DRS+ERS 終極超頻！' : '🏎️⚡ DRS 開啟！ERS 渦輪全開！')
+              : (inWheelWhipZone ? '🏍️🔥 最後200米 紅線全油門狂飆！' : '🏍️🔥 催盡油門！氮氣噴射！')
           });
         }
 
@@ -446,19 +457,19 @@ const HKRaceEngine = (() => {
           runner.whipAnimTimer = 0.24;
           runner.whipBoostTimer = 0.95;
           const stId = runner.horse.style.id;
-          // 後上／中置馬留夠體力於最後 100 米出車輪鞭，衝刺爆發最凌厲！
+          // 後上／中置馬留夠體力於最後 200 米出車輪鞭，衝刺爆發最凌厲！
           runner.whipPower = stId === 'closer' ? 1.158
             : stId === 'midfield' ? 1.145
             : stId === 'stalker' ? 1.134
             : 1.128;
-          runner.stamina = Math.max(0, runner.stamina - 2.2 * whipEff);
+          runner.stamina = Math.max(0, runner.stamina - 1.85 * whipEff);
           if (isLocal) HKSound.playWhip(true);
           this._spawnBoostParticles(runner, true);
           return emitFeedback('whip', { type: 'perfect', text: '🔥 車輪鞭完美爆發！全力衝線！' });
         }
 
         if (ctrl.whipsUsed >= ctrl.maxWhips) {
-          return emitFeedback('whip', { type: 'limit', text: '已達規例鞭數上限（最後100米可解鎖車輪鞭）！' });
+          return emitFeedback('whip', { type: 'limit', text: '已達規例鞭數上限（最後200米可解鎖車輪鞭）！' });
         }
         if (runner.stamina < 8) {
           return emitFeedback('whip', { type: 'tired', text: '馬匹體力透支，無法加速！' });
@@ -1205,7 +1216,13 @@ const HKRaceEngine = (() => {
 
           const ridingFee = isExhibition ? 0 : 2200;
           const prizeShare = isExhibition ? 0 : Math.round(this.race.prize * sharePct * 0.12);
-          const totalEarn = ridingFee + prizeShare;
+          // 熟練騎師受外隊練馬師誠邀策騎且成功奪冠（必須為正式賽馬），獲發豐厚國際一級賽主戰奪冠加碼獎金 (+60% 分成 + $50,000 特別獎金)！
+          const isInvitedOverseasWin = !isExhibition
+            && rank === 1
+            && ctrl.overseasMode === 'invited'
+            && Boolean(pRes && pRes.horse && pRes.horse.isOverseas);
+          const overseasBonus = isInvitedOverseasWin ? (Math.round(prizeShare * 0.60) + 50000) : 0;
+          const totalEarn = ridingFee + prizeShare + overseasBonus;
 
           let score = 60;
           if (rank === 1) score += 26;
@@ -1223,12 +1240,14 @@ const HKRaceEngine = (() => {
             playerName: ctrl.name,
             horseNum: ctrl.horseNum,
             vehicle: ctrl.vehicle || 'horse',
+            overseasMode: ctrl.overseasMode || null,
             isExhibition,
             rank,
             grade,
             score,
             ridingFee,
             prizeShare,
+            overseasBonus,
             totalEarn,
             stats: { ...ctrl.stats }
           };
