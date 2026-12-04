@@ -554,9 +554,14 @@ const HKRaceRenderer = (() => {
       }
 
       const phase = player.stridePhase;
-      const speedRatio = Math.min(1.2, player.speed / 17.0);
-      const bobY = Math.sin(phase * 2) * (player.speed > 1 ? 6.5 * speedRatio : 0.8);
-      const bobX = Math.cos(phase) * (player.speed > 1 ? 2.5 * speedRatio : 0);
+      const isVeh = player.vehicle === 'moto' || player.vehicle === 'f1';
+      const speedRatio = Math.min(1.3, player.speed / 17.0);
+      const bobY = isVeh
+        ? Math.sin(engine.elapsedReal * 38) * (player.speed > 1 ? 1.4 : 0.4)
+        : Math.sin(phase * 2) * (player.speed > 1 ? 6.5 * speedRatio : 0.8);
+      const bobX = isVeh
+        ? Math.cos(engine.elapsedReal * 24) * (player.speed > 1 ? 0.9 : 0)
+        : Math.cos(phase) * (player.speed > 1 ? 2.5 * speedRatio : 0);
 
       const horizonY = H * 0.37 + bobY * 0.55;
       const vpX = W * 0.5 + bobX + this.fpvCurve * (W < 520 ? 35 : 65);
@@ -903,8 +908,12 @@ const HKRaceRenderer = (() => {
       ctx.textAlign = 'left';
     }
 
-    // 繪製前方對手馬匹 (3D 後方/斜後方奔馳視角)
+    // 繪製前方對手馬匹 (3D 後方/斜後方奔馳視角；若為搞怪電單車/F1跑車自動繪製專屬 3D 車尾！)
     _drawFpvRivalHorse(ctx, runner, proj, dz, player, isNight) {
+      if (runner.vehicle === 'moto' || runner.vehicle === 'f1') {
+        this._drawFpvRivalVehicle(ctx, runner, proj, dz, player, isNight);
+        return;
+      }
       const s = proj.scale * 0.048; // 基準縮放因子
       if (s < 0.1) return;
 
@@ -1030,6 +1039,161 @@ const HKRaceRenderer = (() => {
       ctx.restore();
     }
 
+    // 3D 追隨／對手視角：繪製搞怪電單車或 F1 跑車車尾與排氣火焰！
+    _drawFpvRivalVehicle(ctx, runner, proj, dz, player, isNight) {
+      const s = proj.scale * 0.048;
+      if (s < 0.1) return;
+      const silk = runner.horse.silk;
+      const isF1 = runner.vehicle === 'f1';
+      const boosting = runner.whipBoostTimer > 0;
+      const vib = Math.sin(runner.stridePhase * 3) * 0.8 * s;
+
+      ctx.save();
+      ctx.translate(proj.x, proj.y);
+
+      // 地面陰影
+      ctx.fillStyle = isNight ? 'rgba(0,0,0,0.55)' : 'rgba(0,0,0,0.34)';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, (isF1 ? 24 : 13) * s, 5 * s, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (isF1) {
+        // F1 寬闊光頭後輪 (左右雙巨胎)
+        ctx.fillStyle = '#0f172a';
+        this._roundRect(ctx, -23 * s, -17 * s + vib, 10 * s, 17 * s, 2.5 * s);
+        ctx.fill();
+        this._roundRect(ctx, 13 * s, -17 * s + vib, 10 * s, 17 * s, 2.5 * s);
+        ctx.fill();
+        // 輪胎紅線條紋
+        ctx.strokeStyle = '#ef4444';
+        ctx.lineWidth = Math.max(1, 1.4 * s);
+        ctx.strokeRect(-22 * s, -15 * s + vib, 8 * s, 13 * s);
+        ctx.strokeRect(14 * s, -15 * s + vib, 8 * s, 13 * s);
+
+        // 底部碳纖擴散器 + 閃爍 FIA 紅色雨燈
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(-14 * s, -11 * s + vib, 28 * s, 9 * s);
+        const blink = Math.floor(performance.now() / 180) % 2 === 0;
+        ctx.fillStyle = blink ? '#ff1e1e' : '#991b1b';
+        ctx.fillRect(-2.2 * s, -9.5 * s + vib, 4.4 * s, 5 * s);
+
+        // 車身引擎蓋與側箱 (使用馬匹綵衣主副色)
+        ctx.fillStyle = silk.primary;
+        ctx.beginPath();
+        ctx.moveTo(-15 * s, -10 * s + vib);
+        ctx.lineTo(-10 * s, -22 * s + vib);
+        ctx.lineTo(10 * s, -22 * s + vib);
+        ctx.lineTo(15 * s, -10 * s + vib);
+        ctx.closePath();
+        ctx.fill();
+        // 進氣口與車手頭盔
+        ctx.fillStyle = '#0f172a';
+        ctx.beginPath();
+        ctx.arc(0, -25 * s + vib, 5.2 * s, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = silk.cap;
+        ctx.beginPath();
+        ctx.arc(0, -28 * s + vib, 4.4 * s, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 標誌性高聳 F1 尾翼 (DRS 開啟時上揚！)
+        const drsLift = boosting ? -3.5 * s : 0;
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(-16 * s, -30 * s + vib, 2.5 * s, 15 * s);
+        ctx.fillRect(13.5 * s, -30 * s + vib, 2.5 * s, 15 * s);
+        ctx.fillStyle = silk.primary;
+        ctx.fillRect(-17 * s, -31 * s + vib + drsLift, 34 * s, 5.5 * s);
+        ctx.fillStyle = silk.secondary;
+        ctx.fillRect(-16 * s, -29.5 * s + vib + drsLift, 32 * s, 2 * s);
+
+        // 噴射渦輪藍金火焰
+        if (boosting) {
+          ctx.fillStyle = '#38bdf8';
+          ctx.beginPath();
+          ctx.arc(0, -13 * s + vib, 5.5 * s, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#fef08a';
+          ctx.beginPath();
+          ctx.arc(0, -13 * s + vib, 3 * s, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else {
+        // 搞怪重機電單車 3D 車尾
+        // 寬胎後輪
+        ctx.fillStyle = '#0f172a';
+        this._roundRect(ctx, -5.5 * s, -18 * s + vib, 11 * s, 18 * s, 4 * s);
+        ctx.fill();
+        // 雙排氣喉
+        ctx.fillStyle = '#94a3b8';
+        ctx.beginPath();
+        ctx.arc(-8.5 * s, -15 * s + vib, 2.6 * s, 0, Math.PI * 2);
+        ctx.arc(8.5 * s, -15 * s + vib, 2.6 * s, 0, Math.PI * 2);
+        ctx.fill();
+        if (boosting) {
+          ctx.fillStyle = '#f97316';
+          ctx.beginPath();
+          ctx.arc(-8.5 * s, -15 * s + vib, 4.2 * s, 0, Math.PI * 2);
+          ctx.arc(8.5 * s, -15 * s + vib, 4.2 * s, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#fef08a';
+          ctx.beginPath();
+          ctx.arc(-8.5 * s, -15 * s + vib, 2.1 * s, 0, Math.PI * 2);
+          ctx.arc(8.5 * s, -15 * s + vib, 2.1 * s, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        // 銳利跑車尾殼 + LED 尾燈
+        ctx.fillStyle = silk.primary;
+        ctx.beginPath();
+        ctx.moveTo(-10 * s, -24 * s + vib);
+        ctx.lineTo(10 * s, -24 * s + vib);
+        ctx.lineTo(6 * s, -16 * s + vib);
+        ctx.lineTo(-6 * s, -16 * s + vib);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#ef4444';
+        ctx.fillRect(-5 * s, -22 * s + vib, 10 * s, 2.5 * s);
+        // 俯身重機車手背影與全罩頭盔
+        ctx.fillStyle = '#1e293b';
+        ctx.beginPath();
+        ctx.ellipse(0, -34 * s + vib, 9.5 * s, 8.5 * s, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = silk.secondary;
+        ctx.lineWidth = Math.max(1.2, 2.6 * s);
+        ctx.beginPath();
+        ctx.moveTo(-6 * s, -30 * s + vib);
+        ctx.lineTo(6 * s, -38 * s + vib);
+        ctx.stroke();
+        ctx.fillStyle = silk.cap;
+        ctx.beginPath();
+        ctx.arc(0, -44 * s + vib, 5.6 * s, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // 上方識別名牌
+      if (dz < 75 || runner.humanPlayerName) {
+        const icon = isF1 ? '🏎️' : '🏍️';
+        const isRemoteHuman = Boolean(runner.humanPlayerName && !runner.isPlayer);
+        const labelY = (isF1 ? -46 : -56) * s + vib;
+        const fontSize = Math.max(9, Math.min(13, Math.round(9 + Math.max(0, 44 - dz) * 0.1)));
+        ctx.font = `bold ${fontSize}px sans-serif`;
+        const text = isRemoteHuman
+          ? `${icon} ${runner.humanPlayerName} (#${runner.horse.number})`
+          : `${icon} #${runner.horse.number} ${isF1 ? 'F1跑車' : '電單車'}`;
+        const tw = ctx.measureText(text).width + 12;
+        ctx.fillStyle = isF1 ? 'rgba(220, 38, 38, 0.92)' : 'rgba(217, 119, 6, 0.92)';
+        this._roundRect(ctx, -tw * 0.5, labelY - 12, tw, 17, 4);
+        ctx.fill();
+        ctx.strokeStyle = '#fef08a';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+        ctx.fillStyle = '#ffffff';
+        ctx.textAlign = 'center';
+        ctx.fillText(text, 0, labelY);
+      }
+
+      ctx.restore();
+    }
+
     _drawFpvStartingGate(ctx, W, H, openAnim) {
       const slide = openAnim * (W * 0.42);
       ctx.save();
@@ -1066,8 +1230,12 @@ const HKRaceRenderer = (() => {
       ctx.restore();
     }
 
-    // 繪製第一人稱前景：自己座騎馬頸、雙耳、鬃毛、韁繩與騎師雙手/揮鞭
+    // 繪製第一人稱前景：自己座騎馬頸、雙耳、鬃毛、韁繩與騎師雙手/揮鞭 (若選用電單車/F1跑車自動切換成專屬 3D 駕駛艙！)
     _drawFpvOwnHorseAndHands(ctx, W, H, player, engine, bobX, bobY) {
+      if (player.vehicle === 'moto' || player.vehicle === 'f1') {
+        this._drawFpvVehicleCockpit(ctx, W, H, player, engine, bobX, bobY);
+        return;
+      }
       const coat = player.horse.coat;
       const silk = player.horse.silk;
       const phase = player.stridePhase;
@@ -1199,6 +1367,202 @@ const HKRaceRenderer = (() => {
         ctx.stroke();
         ctx.fillStyle = '#fbbf24';
         ctx.fillRect(16, -116, 8, 14);
+        ctx.restore();
+      }
+
+      ctx.restore();
+    }
+
+    // 繪製第一人稱搞怪載具駕駛艙：重機電單車車頭儀表板 OR F1 方程式 Halo + 碳纖方向盤！
+    _drawFpvVehicleCockpit(ctx, W, H, player, engine, bobX, bobY) {
+      const silk = player.horse.silk;
+      const isF1 = player.vehicle === 'f1';
+      const isNarrow = W < 520;
+      const fgScale = isNarrow ? 0.72 : 1.0;
+      const cx = W * 0.5 + bobX;
+      const baseY = H + 4 + bobY;
+      const kmh = Math.round(player.speed * 3.6);
+      const boosting = player.whipBoostTimer > 0;
+      const steerAng = engine.input.up ? 0.16 : engine.input.down ? -0.16 : 0;
+
+      ctx.save();
+      ctx.translate(cx, baseY);
+      ctx.scale(fgScale, fgScale);
+      ctx.translate(-cx, -baseY);
+
+      if (isF1) {
+        // 1. 前伸尖銳 F1 車鼻與前翼端板
+        ctx.fillStyle = silk.primary;
+        ctx.beginPath();
+        ctx.moveTo(cx - 72, baseY - 22);
+        ctx.lineTo(cx - 28, baseY - 126);
+        ctx.lineTo(cx + 28, baseY - 126);
+        ctx.lineTo(cx + 72, baseY - 22);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = silk.secondary;
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(cx, baseY - 124);
+        ctx.lineTo(cx, baseY - 40);
+        ctx.stroke();
+
+        // 2. 兩側 F1 前寬胎輪廓
+        ctx.fillStyle = '#0f172a';
+        this._roundRect(ctx, cx - 235, baseY - 102, 74, 96, 16);
+        ctx.fill();
+        this._roundRect(ctx, cx + 161, baseY - 102, 74, 96, 16);
+        ctx.fill();
+        ctx.strokeStyle = '#ef4444';
+        ctx.lineWidth = 3;
+        ctx.strokeRect(cx - 224, baseY - 94, 52, 82);
+        ctx.strokeRect(cx + 172, baseY - 94, 52, 82);
+
+        // 3. 標誌性鈦合金 Halo 防護拱架 (中央立柱 + 頂部弧框)
+        ctx.strokeStyle = '#1e293b';
+        ctx.lineWidth = 14;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(cx, baseY - 108);
+        ctx.lineTo(cx, baseY - 178);
+        ctx.stroke();
+        ctx.lineWidth = 12;
+        ctx.beginPath();
+        ctx.moveTo(cx - 220, baseY - 120);
+        ctx.quadraticCurveTo(cx, baseY - 224, cx + 220, baseY - 120);
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(cx - 210, baseY - 123);
+        ctx.quadraticCurveTo(cx, baseY - 220, cx + 210, baseY - 123);
+        ctx.stroke();
+
+        // 4. F1 碳纖長方形方向盤 (隨轉向微轉 + 彩色換檔 LED + OLED 時速表 + DRS 綠燈！)
+        ctx.save();
+        ctx.translate(cx, baseY - 46);
+        ctx.rotate(steerAng);
+
+        // 方向盤本體
+        ctx.fillStyle = '#0f172a';
+        this._roundRect(ctx, -96, -54, 192, 92, 16);
+        ctx.fill();
+        ctx.strokeStyle = '#475569';
+        ctx.lineWidth = 3;
+        ctx.stroke();
+
+        // 頂部 10 顆彩虹換檔轉速 LED
+        const litCount = Math.min(10, Math.round((kmh / 165) * 10));
+        for (let i = 0; i < 10; i++) {
+          const lx = -63 + i * 14;
+          const col = i < 4 ? '#22c55e' : i < 7 ? '#ef4444' : '#38bdf8';
+          ctx.fillStyle = i < litCount ? col : '#1e293b';
+          ctx.beginPath();
+          ctx.arc(lx, -41, 4.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // 中央 OLED 遙測螢幕
+        ctx.fillStyle = '#020617';
+        this._roundRect(ctx, -56, -28, 112, 46, 6);
+        ctx.fill();
+        ctx.strokeStyle = boosting ? '#4ade80' : '#334155';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+        ctx.fillStyle = boosting ? '#4ade80' : '#fbbf24';
+        ctx.font = 'bold 21px monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(`${kmh}`, 0, -4);
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = 'bold 9px sans-serif';
+        ctx.fillText(boosting ? 'DRS ACTIVE ⚡' : 'KM/H  ERS', 0, 11);
+
+        // 兩側賽車旋鈕與雙手握把
+        ['#ef4444', '#fbbf24', '#38bdf8'].forEach((c, idx) => {
+          ctx.fillStyle = c;
+          ctx.beginPath();
+          ctx.arc(-74, -18 + idx * 18, 5, 0, Math.PI * 2);
+          ctx.arc(74, -18 + idx * 18, 5, 0, Math.PI * 2);
+          ctx.fill();
+        });
+        ctx.fillStyle = silk.primary;
+        this._roundRect(ctx, -108, -28, 22, 54, 9);
+        ctx.fill();
+        this._roundRect(ctx, 86, -28, 22, 54, 9);
+        ctx.fill();
+        ctx.restore();
+      } else {
+        // 電單車重機第一人稱駕駛艙
+        // 1. 流線型車頭整流罩 + 燻黑風鏡
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.52)';
+        ctx.beginPath();
+        ctx.moveTo(cx - 110, baseY - 82);
+        ctx.quadraticCurveTo(cx, baseY - 196, cx + 110, baseY - 82);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(226, 232, 240, 0.55)';
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+
+        ctx.fillStyle = silk.primary;
+        ctx.beginPath();
+        ctx.moveTo(cx - 150, baseY + 10);
+        ctx.quadraticCurveTo(cx - 115, baseY - 94, cx, baseY - 102);
+        ctx.quadraticCurveTo(cx + 115, baseY - 94, cx + 150, baseY + 10);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = silk.secondary;
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.moveTo(cx - 95, baseY - 76);
+        ctx.quadraticCurveTo(cx, baseY - 96, cx + 95, baseY - 76);
+        ctx.stroke();
+
+        // 2. 數碼液晶儀表板 (時速 + 轉速條)
+        ctx.fillStyle = '#020617';
+        this._roundRect(ctx, cx - 64, baseY - 86, 128, 54, 8);
+        ctx.fill();
+        ctx.strokeStyle = boosting ? '#f97316' : '#38bdf8';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        // 轉速條
+        const rpmRatio = Math.min(1, kmh / 120);
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(cx - 54, baseY - 78, 108, 7);
+        ctx.fillStyle = boosting ? '#ef4444' : rpmRatio > 0.78 ? '#f59e0b' : '#22c55e';
+        ctx.fillRect(cx - 54, baseY - 78, 108 * rpmRatio, 7);
+        ctx.fillStyle = '#fef08a';
+        ctx.font = 'bold 22px monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(`${kmh}`, cx - 6, baseY - 46);
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = 'bold 9.5px sans-serif';
+        ctx.fillText(boosting ? 'NITRO 🔥' : 'km/h', cx + 34, baseY - 48);
+
+        // 3. 分離式跑車手把與雙手手套
+        ctx.save();
+        ctx.translate(cx, baseY - 26);
+        ctx.rotate(steerAng * 0.85);
+        ctx.strokeStyle = '#334155';
+        ctx.lineWidth = 10;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-165, 16);
+        ctx.lineTo(-55, -10);
+        ctx.moveTo(165, 16);
+        ctx.lineTo(55, -10);
+        ctx.stroke();
+        // 左右黑色橡膠握把 + 騎師賽車手套
+        ctx.fillStyle = '#0f172a';
+        this._roundRect(ctx, -162, 0, 48, 22, 8);
+        ctx.fill();
+        this._roundRect(ctx, 114, 0, 48, 22, 8);
+        ctx.fill();
+        ctx.fillStyle = silk.primary;
+        ctx.beginPath();
+        ctx.ellipse(-132, 12, 22, 15, -0.2, 0, Math.PI * 2);
+        ctx.ellipse(132, 12, 22, 15, 0.2, 0, Math.PI * 2);
+        ctx.fill();
         ctx.restore();
       }
 
@@ -1828,7 +2192,10 @@ const HKRaceRenderer = (() => {
       const bendRot = Math.max(-0.16, Math.min(0.16, Math.atan2(yNext - yPrev, 6 * PIXELS_PER_METER))) * camState.dir;
 
       const phase = runner.stridePhase;
-      const bob = Math.sin(phase * 2) * (runner.speed > 1 ? 2.6 : 0.4);
+      const isVeh = runner.vehicle === 'moto' || runner.vehicle === 'f1';
+      const bob = isVeh
+        ? Math.sin(phase * 3) * (runner.speed > 1 ? 0.6 : 0.1)
+        : Math.sin(phase * 2) * (runner.speed > 1 ? 2.6 : 0.4);
       const coat = runner.horse.coat;
       const silk = runner.horse.silk;
 
@@ -1841,7 +2208,7 @@ const HKRaceRenderer = (() => {
       // 1. 地面陰影
       ctx.fillStyle = isNight ? 'rgba(0,0,0,0.45)' : 'rgba(0,0,0,0.28)';
       ctx.beginPath();
-      ctx.ellipse(-2, 16 - bob * 0.6, 26, 6, 0, 0, Math.PI * 2);
+      ctx.ellipse(-2, 16 - bob * 0.6, isVeh && runner.vehicle === 'f1' ? 35 : 26, 6, 0, 0, Math.PI * 2);
       ctx.fill();
 
       // 2. 玩家座騎 / 投注馬匹底部光環
@@ -1849,7 +2216,7 @@ const HKRaceRenderer = (() => {
         ctx.strokeStyle = runner.isBoxed ? '#ef4444' : (runner.whipBoostTimer > 0 ? '#fbbf24' : '#38bdf8');
         ctx.lineWidth = 2.5;
         ctx.beginPath();
-        ctx.ellipse(-2, 16 - bob * 0.6, 30, 8, 0, 0, Math.PI * 2);
+        ctx.ellipse(-2, 16 - bob * 0.6, isVeh && runner.vehicle === 'f1' ? 39 : 30, 8, 0, 0, Math.PI * 2);
         ctx.stroke();
       } else if (runner.isBacked) {
         ctx.strokeStyle = 'rgba(251, 191, 36, 0.85)';
@@ -1879,6 +2246,9 @@ const HKRaceRenderer = (() => {
         }
       }
 
+      if (isVeh) {
+        this._drawSideVehicleSprite(ctx, runner.vehicle, silk, runner.horse.number, phase, runner.whipBoostTimer > 0, camState.dir < 0);
+      } else {
       // 4. 奔跑四肢 (後左、前左先畫在身後)
       const strideAmp = runner.speed > 1 ? 1 : 0.05;
       const drawLeg = (ox, oy, ang1, ang2, color) => {
@@ -2043,21 +2413,25 @@ const HKRaceRenderer = (() => {
         ctx.lineTo(-16 + Math.cos(swing) * 4, -26 + Math.sin(swing) * 8);
         ctx.stroke();
       }
+      } // end horse vs vehicle
 
       // 11. 頭頂標籤 (玩家 / 聯機對手 / 投注馬匹 / 編號牌，局部正向繪製文字不鏡像！)
+      const vehIcon = runner.vehicle === 'f1' ? '🏎️' : runner.vehicle === 'moto' ? '🏍️' : '★';
       const tagY = -36;
       ctx.save();
       if (camState.dir < 0) ctx.scale(-1, 1);
       if (runner.isPlayer) {
+        const pTxt = `${vehIcon} ${runner.horse.number} 你`;
+        ctx.font = 'bold 10px sans-serif';
+        const pTw = Math.max(48, ctx.measureText(pTxt).width + 10);
         ctx.fillStyle = runner.isBoxed ? '#dc2626' : '#f59e0b';
-        this._roundRect(ctx, -24, tagY - 12, 48, 16, 4);
+        this._roundRect(ctx, -pTw * 0.5, tagY - 12, pTw, 16, 4);
         ctx.fill();
         ctx.fillStyle = '#0f172a';
-        ctx.font = 'bold 10px sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText(`★ ${runner.horse.number} 你`, 0, tagY - 0.5);
+        ctx.fillText(pTxt, 0, tagY - 0.5);
       } else if (runner.humanPlayerName) {
-        const txt = `👤 ${runner.humanPlayerName}`;
+        const txt = `${runner.vehicle === 'f1' ? '🏎️' : runner.vehicle === 'moto' ? '🏍️' : '👤'} ${runner.humanPlayerName}`;
         ctx.font = 'bold 9.5px sans-serif';
         const tw = Math.max(46, ctx.measureText(txt).width + 10);
         ctx.fillStyle = 'rgba(16, 185, 129, 0.92)';
@@ -2444,6 +2818,11 @@ const HKRaceRenderer = (() => {
       ctx.restore();
     }
 
+    // 共用橫向搞怪載具繪製器 (供 2.5D 橫向直播、重播及官方終點影相共用；前端鼻尖/前輪精準對齊 x = +36！)
+    _drawSideVehicleSprite(ctx, vehicle, silk, number, phase, boosting, flipTextX) {
+      return drawSideVehicleSpriteStatic(ctx, vehicle, silk, number, phase, boosting, flipTextX);
+    }
+
     _drawCountdownOverlay(ctx, W, H, engine) {
       const sec = Math.ceil(engine.countdownTimer);
       ctx.save();
@@ -2480,6 +2859,206 @@ const HKRaceRenderer = (() => {
       ctx.quadraticCurveTo(x, y, x + r, y);
       ctx.closePath();
     }
+  }
+
+  // 共用精細橫向電單車／F1跑車繪製函式 (最前端鼻尖/前胎切齊 x = +36，供實戰及終點影相精確對位！)
+  function drawSideVehicleSpriteStatic(ctx, vehicle, silk, number, phase, boosting, flipTextX) {
+    const spin = phase * 2.4;
+    if (vehicle === 'f1') {
+      if (boosting) {
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.85)';
+        ctx.beginPath();
+        ctx.moveTo(-34, -2);
+        ctx.lineTo(-56 - Math.sin(phase * 8) * 6, -5);
+        ctx.lineTo(-34, -8);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#fef08a';
+        ctx.beginPath();
+        ctx.moveTo(-34, -3.5);
+        ctx.lineTo(-46, -5);
+        ctx.lineTo(-34, -6.5);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(-31, 4, 60, 5);
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(-35, -14, 4, 18);
+      ctx.fillStyle = silk.primary;
+      ctx.fillRect(-37, boosting ? -19 : -17, 10, 4.5);
+      ctx.fillStyle = silk.secondary;
+      ctx.fillRect(-37, -14, 10, 2);
+      ctx.fillStyle = silk.primary;
+      ctx.beginPath();
+      ctx.moveTo(-31, 5);
+      ctx.lineTo(-27, -10);
+      ctx.lineTo(-8, -14);
+      ctx.lineTo(4, -7);
+      ctx.lineTo(36, 3);
+      ctx.lineTo(36, 7);
+      ctx.lineTo(-31, 7);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = silk.secondary;
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(-24, -4);
+      ctx.lineTo(28, 3);
+      ctx.stroke();
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(28, 6, 8, 3);
+      ctx.fillStyle = silk.cap;
+      ctx.beginPath();
+      ctx.arc(-4, -13, 4.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#020617';
+      ctx.fillRect(-2, -14.5, 3.8, 2.2);
+      ctx.strokeStyle = '#334155';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(-10, -11);
+      ctx.quadraticCurveTo(-2, -20, 6, -8);
+      ctx.stroke();
+      const drawF1Wheel = (wx, wy, wr) => {
+        ctx.fillStyle = '#0f172a';
+        ctx.beginPath();
+        ctx.arc(wx, wy, wr, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#ef4444';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(wx, wy, wr - 2.3, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.strokeStyle = '#94a3b8';
+        ctx.lineWidth = 1.2;
+        for (let k = 0; k < 3; k++) {
+          const a = spin + k * (Math.PI / 3);
+          ctx.beginPath();
+          ctx.moveTo(wx + Math.cos(a) * (wr - 4), wy + Math.sin(a) * (wr - 4));
+          ctx.lineTo(wx - Math.cos(a) * (wr - 4), wy - Math.sin(a) * (wr - 4));
+          ctx.stroke();
+        }
+      };
+      drawF1Wheel(-21, 7, 9.2);
+      drawF1Wheel(20, 7.5, 8.6);
+      ctx.save();
+      ctx.translate(10, 2);
+      if (flipTextX) ctx.scale(-1, 1);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 8px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(String(number), 0, 0);
+      ctx.restore();
+      return;
+    }
+
+    if (boosting) {
+      ctx.fillStyle = 'rgba(249, 115, 22, 0.9)';
+      ctx.beginPath();
+      ctx.moveTo(-29, 4);
+      ctx.lineTo(-48 - Math.sin(phase * 9) * 5, 1);
+      ctx.lineTo(-29, -2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#fef08a';
+      ctx.beginPath();
+      ctx.moveTo(-29, 2.5);
+      ctx.lineTo(-39, 1);
+      ctx.lineTo(-29, -0.5);
+      ctx.closePath();
+      ctx.fill();
+    }
+    const drawMotoWheel = (wx, wy, wr) => {
+      ctx.fillStyle = '#0f172a';
+      ctx.beginPath();
+      ctx.arc(wx, wy, wr, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#475569';
+      ctx.beginPath();
+      ctx.arc(wx, wy, wr - 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#e2e8f0';
+      ctx.lineWidth = 1.2;
+      for (let k = 0; k < 3; k++) {
+        const a = spin + k * (Math.PI / 3);
+        ctx.beginPath();
+        ctx.moveTo(wx + Math.cos(a) * (wr - 3.5), wy + Math.sin(a) * (wr - 3.5));
+        ctx.lineTo(wx - Math.cos(a) * (wr - 3.5), wy - Math.sin(a) * (wr - 3.5));
+        ctx.stroke();
+      }
+    };
+    drawMotoWheel(-18, 6.5, 9.5);
+    drawMotoWheel(26.5, 6.5, 9.5);
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.moveTo(-3, 7);
+    ctx.lineTo(-29, 1);
+    ctx.stroke();
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(-10, -2, 22, 9);
+    ctx.fillStyle = silk.primary;
+    ctx.beginPath();
+    ctx.moveTo(-24, -8);
+    ctx.lineTo(-6, -12);
+    ctx.lineTo(14, -16);
+    ctx.lineTo(31, -4);
+    ctx.lineTo(24, 5);
+    ctx.lineTo(-10, 4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = silk.secondary;
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(-16, -7);
+    ctx.lineTo(24, -6);
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+    ctx.beginPath();
+    ctx.moveTo(13, -16);
+    ctx.lineTo(25, -18);
+    ctx.lineTo(29, -8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#fef08a';
+    ctx.beginPath();
+    ctx.arc(30, -5, 2.3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#0f172a';
+    ctx.beginPath();
+    ctx.moveTo(-8, -6);
+    ctx.lineTo(2, 3);
+    ctx.lineTo(-4, 5);
+    ctx.lineTo(-13, -4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = silk.primary;
+    ctx.beginPath();
+    ctx.ellipse(2, -16, 10, 5.2, -0.25, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = silk.secondary;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(-4, -15);
+    ctx.lineTo(8, -18);
+    ctx.stroke();
+    ctx.fillStyle = silk.cap;
+    ctx.beginPath();
+    ctx.arc(13, -21, 5.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#020617';
+    ctx.beginPath();
+    ctx.arc(15.5, -21, 3.2, -0.7, 0.7);
+    ctx.fill();
+    ctx.save();
+    ctx.translate(4, -5);
+    if (flipTextX) ctx.scale(-1, 1);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 8.5px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(String(number), 0, 0);
+    ctx.restore();
   }
 
   // ============================================================
@@ -2605,11 +3184,15 @@ const HKRaceRenderer = (() => {
       ctx.scale(-horseScale, horseScale);
 
       // 地面陰影
+      const isEntryVeh = entry.vehicle === 'moto' || entry.vehicle === 'f1';
       ctx.fillStyle = 'rgba(0,0,0,0.34)';
       ctx.beginPath();
-      ctx.ellipse(-2, 16, 26, 5.5, 0, 0, Math.PI * 2);
+      ctx.ellipse(-2, 16, isEntryVeh && entry.vehicle === 'f1' ? 35 : 26, 5.5, 0, 0, Math.PI * 2);
       ctx.fill();
 
+      if (isEntryVeh) {
+        drawSideVehicleSpriteStatic(ctx, entry.vehicle, silk, h.number, entry.rank * 1.1, entry.rank === 1, true);
+      } else {
       // 衝線伸展四肢 (定格於全力奔騰姿態)
       const stride = entry.rank * 0.7;
       const drawLeg = (ox, oy, a1, a2, col) => {
@@ -2728,6 +3311,7 @@ const HKRaceRenderer = (() => {
       ctx.beginPath();
       ctx.arc(12.5, -22.5, 4.3, Math.PI, 0);
       ctx.fill();
+      } // end horse vs vehicle photo finish
       ctx.restore();
 
       // 5. 為前 3 名畫出鼻尖判定細線與官方標註
@@ -2745,9 +3329,10 @@ const HKRaceRenderer = (() => {
         }
 
         // 名次與馬名標籤 (放在終點線右側或馬匹上方空白處)
+        const vTag = entry.vehicle === 'f1' ? '🏎️F1跑車 ' : entry.vehicle === 'moto' ? '🏍️電單車 ' : '';
         const tagText = entry.rank === 1
-          ? `1st #${h.number} ${h.name} (冠軍)`
-          : `${entry.rank === 2 ? '2nd' : '3rd'} #${h.number} ${h.name} (${entry.marginStr})`;
+          ? `1st ${vTag}#${h.number} ${h.name} (冠軍)`
+          : `${entry.rank === 2 ? '2nd' : '3rd'} ${vTag}#${h.number} ${h.name} (${entry.marginStr})`;
         ctx.font = 'bold 11px sans-serif';
         const tw = ctx.measureText(tagText).width + 12;
         const tagX = entry.rank === 1

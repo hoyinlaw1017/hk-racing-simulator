@@ -40,6 +40,7 @@ const HKReplayPlayer = (() => {
 
       // 建構符合 renderer.render() 介面的虛擬引擎狀態物件
       const betSet = new Set(replayData.betHorseNums || []);
+      const vMap = replayData.vehicleMap || {};
       this.mockEngine = {
         race: this.race,
         mode: replayData.mode,
@@ -53,6 +54,7 @@ const HKReplayPlayer = (() => {
         runners: this.race.horses.map(h => ({
           horse: h,
           isPlayer: replayData.mode === 'jockey' && h.number === replayData.playerHorseNum,
+          vehicle: vMap[h.number] || 'horse',
           isBacked: betSet.has(h.number),
           x: 0,
           lane: 0,

@@ -38,11 +38,15 @@ const HKRaceEngine = (() => {
       this.onWhipFeedback = options.onWhipFeedback || (() => {});
       this.onRemoteFeedback = options.onRemoteFeedback || (() => {});
 
-      // 多人聯機騎師控制器表 (單人模式時自動建立 local 單一控制器)
+      // 多人聯機騎師控制器表 (單人模式時自動建立 local 單一控制器，支援搞怪載具 horse | moto | f1)
+      const defaultVehicle = (options.vehicleType === 'moto' || options.vehicleType === 'f1') ? options.vehicleType : 'horse';
       const humanList = Array.isArray(options.humanPlayers) && options.humanPlayers.length > 0
-        ? options.humanPlayers
+        ? options.humanPlayers.map(hp => ({
+            ...hp,
+            vehicle: (hp.vehicle === 'moto' || hp.vehicle === 'f1') ? hp.vehicle : 'horse'
+          }))
         : (this.mode === 'jockey' && this.playerHorseNum
-          ? [{ id: this.localPlayerId, name: '你', horseNum: this.playerHorseNum }]
+          ? [{ id: this.localPlayerId, name: '你', horseNum: this.playerHorseNum, vehicle: defaultVehicle }]
           : []);
       this.humanPlayers = humanList;
       this.controllers = {};
@@ -51,6 +55,7 @@ const HKRaceEngine = (() => {
           id: hp.id,
           name: hp.name || '騎師',
           horseNum: hp.horseNum,
+          vehicle: hp.vehicle || 'horse',
           input: { up: false, down: false, hold: false, urge: false },
           whipCooldown: 0,
           whipsUsed: 0,
@@ -194,6 +199,9 @@ const HKRaceEngine = (() => {
           ? this.humanPlayers.find(hp => hp.horseNum === horse.number)
           : null;
         const isPlayer = Boolean(humanMatch && humanMatch.id === this.localPlayerId);
+        const vehicle = (humanMatch && (humanMatch.vehicle === 'moto' || humanMatch.vehicle === 'f1'))
+          ? humanMatch.vehicle
+          : 'horse';
         // 檔位對應初始跑道 (內檔靠 0 欄，外檔靠外疊)
         const startLane = ((horse.draw - 1) / Math.max(1, numHorses - 1)) * (NUM_LANES - 1.4) + 0.2;
 
@@ -212,19 +220,35 @@ const HKRaceEngine = (() => {
           (horse.jockey.skill - 80) * 0.011 -
           weightPenalty;
 
-        const maxSpeed = baseTopSpeed * going.speedMod * horse.surfaceFit * horse.goingFit * paddockSpdMult;
+        let maxSpeed = baseTopSpeed * going.speedMod * horse.surfaceFit * horse.goingFit * paddockSpdMult;
         // 體力上限 & 耐力消耗效率 (耐力 90 分真正具備持久鐵肺，與耐力 65 分有顯著差別！)
-        const maxStamina = (82 + (horse.stats.stamina - 60) * 1.45) * going.staminaMod * paddockStamMult;
-        const stamEff = Math.max(0.76, Math.min(1.18, 1.14 - ((horse.stats.stamina - 60) / 38) * 0.34));
+        let maxStamina = (82 + (horse.stats.stamina - 60) * 1.45) * going.staminaMod * paddockStamMult;
+        let stamEff = Math.max(0.76, Math.min(1.18, 1.14 - ((horse.stats.stamina - 60) / 38) * 0.34));
         // 加速度與爆發力
-        const accelPower = 0.85 + (horse.stats.accel - 60) * 0.016;
+        let accelPower = 0.85 + (horse.stats.accel - 60) * 0.016;
         // 臨場正常浮動 (±2%) + 11% 真實爆冷火花 (讓大熱與大勇馬表現可靠，同時保留真實賽馬爆冷魅力！)
         const upsetSpark = this._rng() < 0.11 ? (this._rng() < 0.60 ? 0.032 : -0.020) : 0.0;
-        const raceDayForm = this._rand(0.980, 1.020) + upsetSpark;
+        let raceDayForm = this._rand(0.980, 1.020) + upsetSpark;
+
+        // 搞怪娛樂模式載具物理覆寫 (電單車 ~92-125 km/h、F1 跑車 ~125-180 km/h，純娛樂不設任何獎金！)
+        if (vehicle === 'moto') {
+          maxSpeed = 25.4;
+          maxStamina = 180;
+          stamEff = 0.72;
+          accelPower = 2.6;
+          raceDayForm = 1.0;
+        } else if (vehicle === 'f1') {
+          maxSpeed = 33.8;
+          maxStamina = 240;
+          stamEff = 0.60;
+          accelPower = 3.8;
+          raceDayForm = 1.0;
+        }
 
         return {
           horse,
           isPlayer,
+          vehicle,
           humanPlayerId: humanMatch ? humanMatch.id : null,
           humanPlayerName: humanMatch ? humanMatch.name : null,
           isBacked: this.betHorseNums.has(horse.number),
@@ -337,6 +361,21 @@ const HKRaceEngine = (() => {
       if (this.phase === 'gate_window' && !ctrl.gatePressed) {
         ctrl.gatePressed = true;
         const reaction = this.elapsedReal - this.gateOpenTime;
+        const isMoto = runner.vehicle === 'moto';
+        const isF1 = runner.vehicle === 'f1';
+        if (isMoto || isF1) {
+          ctrl.gateQuality = 'perfect';
+          ctrl.stats.gateGrade = isF1 ? 'F1 彈射起步 (S)' : '重機彈離合 (S)';
+          runner.speed = Math.max(runner.speed, isF1 ? 21.0 : 15.5);
+          runner.whipBoostTimer = 1.15;
+          runner.whipPower = isF1 ? 1.24 : 1.18;
+          if (isLocal && typeof HKSound.playEngineRev === 'function') HKSound.playEngineRev(runner.vehicle);
+          this._spawnBoostParticles(runner, true);
+          return emitFeedback('gate', {
+            type: 'perfect',
+            text: isF1 ? '🏎️ 五燈熄滅彈射起步！轟鳴衝出！' : '🏍️ 彈離合器燒胎彈出！'
+          });
+        }
         if (reaction <= 0.24) {
           ctrl.gateQuality = 'perfect';
           ctrl.stats.gateGrade = '神速出閘 (S)';
@@ -366,6 +405,33 @@ const HKRaceEngine = (() => {
         const remaining = this.race.distance - runner.x;
         const inWheelWhipZone = remaining <= 100 && remaining > 0;
         const whipEff = runner.stamEff || 1.0;
+
+        // 搞怪載具專屬：電單車氮氣噴射 / F1 DRS+ERS 渦輪全開 (毋須睇節奏條，隨時加速狂飆！)
+        if (runner.vehicle === 'moto' || runner.vehicle === 'f1') {
+          if (runner.stamina < 4) {
+            return emitFeedback('whip', {
+              type: 'tired',
+              text: runner.vehicle === 'f1' ? '🔋 ERS 電量耗盡，略收油回充！' : '⛽ 油箱見底，略收油滑行！'
+            });
+          }
+          const isF1 = runner.vehicle === 'f1';
+          ctrl.stats.totalWhips++;
+          ctrl.stats.perfectWhips++;
+          ctrl.whipCooldown = inWheelWhipZone ? (isF1 ? 0.18 : 0.20) : (isF1 ? 0.30 : 0.35);
+          if (isLocal) this.whipCooldown = ctrl.whipCooldown;
+          runner.whipAnimTimer = 0.28;
+          runner.whipBoostTimer = 1.05;
+          runner.whipPower = isF1 ? (inWheelWhipZone ? 1.38 : 1.30) : (inWheelWhipZone ? 1.28 : 1.22);
+          runner.stamina = Math.max(0, runner.stamina - (isF1 ? 3.2 : 2.8));
+          if (isLocal && typeof HKSound.playEngineRev === 'function') HKSound.playEngineRev(runner.vehicle);
+          this._spawnBoostParticles(runner, true);
+          return emitFeedback('whip', {
+            type: 'perfect',
+            text: isF1
+              ? (inWheelWhipZone ? '🏎️🔥 最後100米 DRS+ERS 終極超頻！' : '🏎️⚡ DRS 開啟！ERS 渦輪全開！')
+              : (inWheelWhipZone ? '🏍️🔥 最後100米 紅線全油門狂飆！' : '🏍️🔥 催盡油門！氮氣噴射！')
+          });
+        }
 
         if (inWheelWhipZone) {
           if (runner.stamina < 4) {
@@ -579,14 +645,19 @@ const HKRaceEngine = (() => {
         const humanCtrl = r.humanPlayerId ? this.controllers[r.humanPlayerId] : null;
         if (humanCtrl) {
           const inp = humanCtrl.input;
-          const laneSpeed = 2.65;
+          const isVehicle = r.vehicle === 'moto' || r.vehicle === 'f1';
+          const laneSpeed = r.vehicle === 'f1' ? 3.60 : r.vehicle === 'moto' ? 3.25 : 2.65;
           if (inp.up) r.lane = Math.max(0.15, r.lane - laneSpeed * clampedDt);
           if (inp.down) r.lane = Math.min(NUM_LANES - 0.85, r.lane + laneSpeed * clampedDt);
           r.targetLane = r.lane;
 
-          // 玩家三段步速：留力(0.892)跟群回氣不脫節，順跑(0.935)穩健，直路留夠體力全力推騎依跑法徹底解放中置／後上強襲！
+          // 玩家三段步速：搞怪載具支援慢駛(0.68)／巡航(0.92)／全油門(1.08)；正式賽馬依跑法解放直路後勁！
           const curStamPct = r.stamina / r.maxStamina;
-          if (inp.hold) {
+          if (isVehicle) {
+            if (inp.hold) effort = 0.68;
+            else if (inp.urge) effort = 1.08;
+            else effort = 0.92;
+          } else if (inp.hold) {
             effort = 0.892;
           } else if (inp.urge) {
             if (inStraightKickZone && curStamPct > 0.22) {
@@ -634,8 +705,9 @@ const HKRaceEngine = (() => {
           else if (r.horse.style.id === 'stalker') styleBonus = 1.013;
         }
 
-        // 彎位蝕位 (外疊比內欄多走彎路；lane=0 內欄零蝕位，lane=6 外疊最多蝕位)
-        const bendPenalty = inBend ? (1 - (r.lane / NUM_LANES) * 0.042 * (0.6 + this.race.venue.turnTightness)) : 1.0;
+        // 彎位蝕位 (外疊比內欄多走彎路；電單車/F1 具高下壓力與抓地力，彎位蝕位極微)
+        const vehGripFactor = (r.vehicle === 'f1' ? 0.22 : r.vehicle === 'moto' ? 0.42 : 1.0);
+        const bendPenalty = inBend ? (1 - (r.lane / NUM_LANES) * 0.042 * (0.6 + this.race.venue.turnTightness) * vehGripFactor) : 1.0;
 
         // 科學耐力消耗系統：高耐力馬兼具更大體力槽與更低耗能效率 (stamEff)，早中段留力配遮擋回氣極顯著！
         let drainRate = 0;
@@ -1080,6 +1152,7 @@ const HKRaceEngine = (() => {
           rank: idx + 1,
           horse: r.horse,
           isPlayer: r.isPlayer,
+          vehicle: r.vehicle || 'horse',
           humanPlayerId: r.humanPlayerId,
           humanPlayerName: r.humanPlayerName,
           isBacked: r.isBacked,
@@ -1110,26 +1183,28 @@ const HKRaceEngine = (() => {
             marginWin,
             !isMultiJockey && winner.isPlayer,
             winnerHuman,
-            winnerBackers
+            winnerBackers,
+            winner.vehicle || 'horse'
           )
         : HKData.COMMENTARY.winner(winner.horse, marginWin);
       this._emitCommentary(`🏆 ${winMsg}`, { priority: 3, excitement: 0.98 });
       this._recordReplayFrame(true);
 
-      // 計算所有人類騎師的賽後評分及獎金分成 (同時支援單人與 4 人聯機!)
+      // 計算所有人類騎師的賽後評分及獎金分成 (搞怪電單車／F1 跑車屬純娛樂賽，嚴格不設策騎費及任何獎金！)
       const jockeyReports = {};
       if (this.mode === 'jockey') {
         Object.values(this.controllers).forEach(ctrl => {
           const pRes = results.find(r => r.humanPlayerId === ctrl.id);
           const rank = pRes ? pRes.rank : results.length;
+          const isExhibition = ctrl.vehicle === 'moto' || ctrl.vehicle === 'f1';
           let sharePct = 0;
           if (rank === 1) sharePct = 0.05;
           else if (rank === 2) sharePct = 0.022;
           else if (rank === 3) sharePct = 0.011;
           else if (rank === 4) sharePct = 0.005;
 
-          const ridingFee = 2200;
-          const prizeShare = Math.round(this.race.prize * sharePct * 0.12);
+          const ridingFee = isExhibition ? 0 : 2200;
+          const prizeShare = isExhibition ? 0 : Math.round(this.race.prize * sharePct * 0.12);
           const totalEarn = ridingFee + prizeShare;
 
           let score = 60;
@@ -1142,11 +1217,13 @@ const HKRaceEngine = (() => {
           score -= Math.min(12, ctrl.stats.boxedSeconds * 3);
           score = Math.max(35, Math.min(100, Math.round(score)));
 
-          const grade = score >= 90 ? 'S' : score >= 78 ? 'A' : score >= 65 ? 'B' : 'C';
+          const grade = isExhibition ? '🤡' : (score >= 90 ? 'S' : score >= 78 ? 'A' : score >= 65 ? 'B' : 'C');
           jockeyReports[ctrl.id] = {
             playerId: ctrl.id,
             playerName: ctrl.name,
             horseNum: ctrl.horseNum,
+            vehicle: ctrl.vehicle || 'horse',
+            isExhibition,
             rank,
             grade,
             score,
@@ -1159,6 +1236,11 @@ const HKRaceEngine = (() => {
       }
       const jockeyReport = jockeyReports[this.localPlayerId] || null;
 
+      const vehicleMap = {};
+      this.runners.forEach(r => {
+        if (r.vehicle === 'moto' || r.vehicle === 'f1') vehicleMap[r.horse.number] = r.vehicle;
+      });
+
       this.onFinish({
         results,
         isPhotoFinish: this.isPhotoFinish,
@@ -1168,6 +1250,7 @@ const HKRaceEngine = (() => {
           race: this.race,
           mode: this.mode,
           playerHorseNum: this.playerHorseNum,
+          vehicleMap,
           betHorseNums: Array.from(this.betHorseNums),
           frames: this.replayFrames,
           events: this.replayEvents,

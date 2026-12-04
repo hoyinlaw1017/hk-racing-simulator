@@ -6,7 +6,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="theme-color" content="#062b21" />
   <title>香江駿馬｜香港賽馬模擬遊戲 (騎師模式 & 公眾下注)</title>
-  <link rel="stylesheet" href="css/style.css?v=22" />
+  <link rel="stylesheet" href="css/style.css?v=23" />
 </head>
 <body>
   <!-- 頂部導覽列 -->
@@ -355,6 +355,31 @@
               </div>
             </div>
 
+            <!-- 搞怪出賽座駕選擇器 (電單車 / F1 跑車純娛樂，不設獎金！) -->
+            <div class="view-mode-box vehicle-mode-box" id="vehicle-mode-box">
+              <span class="section-label" style="margin-bottom:6px">
+                <span>🤡 搞怪出賽座駕選項</span>
+                <span class="accent-text">娛樂載具無獎金</span>
+              </span>
+              <div class="vehicle-mode-tabs">
+                <button type="button" class="vehicle-mode-btn active" data-vehicle="horse">
+                  <span>🐎 正式賽馬</span>
+                  <small>正常獎金</small>
+                </button>
+                <button type="button" class="vehicle-mode-btn" data-vehicle="moto">
+                  <span>🏍️ 電單車</span>
+                  <small>搞怪・$0獎金</small>
+                </button>
+                <button type="button" class="vehicle-mode-btn" data-vehicle="f1">
+                  <span>🏎️ F1 跑車</span>
+                  <small>極速・$0獎金</small>
+                </button>
+              </div>
+              <div id="vehicle-exhibition-notice" class="vehicle-warn-banner hidden">
+                ⚠️ <strong>搞怪娛樂模式已啟用</strong>：本場將駕駛搞怪載具與馬匹同場競技，<strong>不會獲得策騎費、任何獎金分成，亦不計入正式騎師勝場</strong>！
+              </div>
+            </div>
+
             <div class="controls-guide" id="jockey-controls-guide">
               <h4>🎮 策騎操控說明 (第一人稱視角)</h4>
               <ul id="jockey-controls-list">
@@ -435,7 +460,7 @@
             </div>
 
             <div class="meter-row">
-              <span class="meter-label">⚡ 體力值</span>
+              <span class="meter-label" id="hud-stamina-label">⚡ 體力值</span>
               <div class="stamina-track">
                 <div class="stamina-fill" id="hud-stamina-fill" style="width: 100%"></div>
               </div>
@@ -443,7 +468,7 @@
             </div>
 
             <div class="meter-row">
-              <span class="meter-label">🎯 節奏打鞭</span>
+              <span class="meter-label" id="hud-rhythm-label">🎯 節奏打鞭</span>
               <div class="rhythm-track" id="hud-rhythm-track">
                 <div class="rhythm-sweetspot"></div>
                 <div class="rhythm-cursor" id="hud-rhythm-cursor"></div>
@@ -656,6 +681,15 @@
               <li><strong>彩池齊全</strong>：支援獨贏、位置、連贏 (Q)、位置 Q、單 T，以及跨場 <strong>2 串 1 至 4 串 1 混合過關（All-Up）</strong>，按香港賽馬會真實彩池每 $10 派彩。</li>
               <li><strong>狀態與參數 100% 連動</strong>：<strong>🔥 狀態大勇</strong>會直接提升馬匹紙面四維參數與實戰耐力上限；<strong>⚠️ 狀態一般</strong>則明顯偏弱。晨操報告亦與真實能力一致，同時保留真實賽馬約 6% 的冷門爆冷機會！</li>
               <li><strong>途程與場地策略</strong>：1000m–1200m 短途首重<strong>出閘＋速度</strong>；1600m–2400m 中長途必看<strong>耐力＋爆發</strong>；<strong>跑馬地</strong>彎急路窄，1–4 檔內檔優勢顯著；泥地賽務必留意「✅ 擅跑此場地」標記。</li>
+            </ul>
+          </div>
+
+          <div class="guide-card">
+            <h4>🤡 搞怪娛樂載具：電單車 &amp; F1 方程式跑車！</h4>
+            <ul>
+              <li>於騎師模式簡報面板可自由切換<strong>「🏍️ 電單車」</strong>或<strong>「🏎️ F1 跑車」</strong>，直接駛進沙田／跑馬地草地與全場賽駒同場競技！</li>
+              <li>專屬 3D 第一人稱重機儀表板／F1 Halo 碳纖方向盤、橫向實景與終點影相造型、引擎轟鳴與氮氣／DRS 加速（按 <kbd>Space</kbd> 隨時觸發）。</li>
+              <li><strong>公平規例</strong>：使用電單車或 F1 跑車屬純搞怪娛樂賽，<strong>不會獲得任何策騎費、獎金分成，亦不計入正式騎師勝場</strong>（聯機房內亦然）。</li>
             </ul>
           </div>
 
@@ -878,14 +912,14 @@
 
   <!-- 載入 MQTT.js (WSS 跨網絡實時聯機，免 NAT/防火牆阻擋) 與遊戲模組 -->
   <script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js" onerror="var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js';document.head.appendChild(s);"></script>
-  <script src="js/data.js?v=22"></script>
-  <script src="js/audio.js?v=22"></script>
-  <script src="js/commentary.js?v=22"></script>
-  <script src="js/betting.js?v=22"></script>
-  <script src="js/engine.js?v=22"></script>
-  <script src="js/renderer.js?v=22"></script>
-  <script src="js/replay.js?v=22"></script>
-  <script src="js/multiplayer.js?v=22"></script>
-  <script src="js/app.js?v=22"></script>
+  <script src="js/data.js?v=23"></script>
+  <script src="js/audio.js?v=23"></script>
+  <script src="js/commentary.js?v=23"></script>
+  <script src="js/betting.js?v=23"></script>
+  <script src="js/engine.js?v=23"></script>
+  <script src="js/renderer.js?v=23"></script>
+  <script src="js/replay.js?v=23"></script>
+  <script src="js/multiplayer.js?v=23"></script>
+  <script src="js/app.js?v=23"></script>
 </body>
 </html>

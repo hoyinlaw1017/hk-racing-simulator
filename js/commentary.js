@@ -320,11 +320,15 @@ const HKCommentary = (() => {
       const fav = race.horses.find(h => h.isFavourite) || race.horses[0];
       let extra = `大熱門係${fav.number}號${fav.name}，獨贏${HKData.formatOddsStr(fav.winOdds)}倍。`;
 
-      if (mpContext && mpContext.mode === 'jockey' && Array.isArray(mpContext.humanPlayers) && mpContext.humanPlayers.length > 1) {
+      if (mpContext && mpContext.soloVehicle && (mpContext.soloVehicle === 'moto' || mpContext.soloVehicle === 'f1')) {
+        const vLabel = mpContext.soloVehicle === 'f1' ? '一架F1方程式跑車' : '一架重型電單車';
+        extra = `嘩不得了呀！跑道上竟然駛入${vLabel}同全場駿馬同場競技，今場屬搞怪娛樂賽不設獎金，各位觀眾拭目以待！`;
+      } else if (mpContext && mpContext.mode === 'jockey' && Array.isArray(mpContext.humanPlayers) && mpContext.humanPlayers.length > 1) {
         const list = mpContext.humanPlayers.slice(0, 4).map(hp => {
           const h = race.horses.find(x => x.number === hp.horseNum);
           const rideTag = makePlayerToken('RIDE', hp.id, hp.name);
-          return `${rideTag}${hp.horseNum}號${h ? h.name : ''}`;
+          const vExtra = hp.vehicle === 'f1' ? 'F1跑車取代' : hp.vehicle === 'moto' ? '電單車取代' : '';
+          return `${rideTag}${vExtra}${hp.horseNum}號${h ? h.name : ''}`;
         }).join('、');
         extra = `今場由${list}同場較量！`;
       } else if (mpContext && mpContext.mode === 'betting' && Array.isArray(mpContext.roomBettors) && mpContext.roomBettors.length > 0) {
@@ -451,7 +455,7 @@ const HKCommentary = (() => {
       return `終點影相呀！${l1.number}號${l1.name}同${l2.number}號${l2.name}幾乎同時衝過終點線，影相判決勝負呀！`;
     },
 
-    winnerCall(winner, marginStr, isPlayerWin = false, winnerHuman = null, winnerBackers = null) {
+    winnerCall(winner, marginStr, isPlayerWin = false, winnerHuman = null, winnerBackers = null, winnerVehicle = 'horse') {
       let jockeyStr;
       if (winnerHuman && typeof winnerHuman === 'object' && winnerHuman.id) {
         // 聯機騎師奪冠：冠軍本人聽到「由你親自策騎」，其餘玩家聽到「騎師XXX策騎」！
@@ -460,6 +464,12 @@ const HKCommentary = (() => {
         jockeyStr = `騎師${winnerHuman}策騎`;
       } else {
         jockeyStr = isPlayerWin ? '由你親自策騎' : `騎師${winner.jockey.name}`;
+      }
+      if (winnerVehicle === 'f1') {
+        return `過終點啦！一架F1方程式跑車一騎絕塵衝線，${jockeyStr}，以${marginStr}碾壓全場奪冠，搞怪娛樂賽不設獎金呀！`;
+      }
+      if (winnerVehicle === 'moto') {
+        return `過終點啦！轟鳴嘅重型電單車率先衝線，${jockeyStr}，以${marginStr}勝出呢場搞怪娛樂賽，唔設獎金呀！`;
       }
       const backerTail = Array.isArray(winnerBackers) && winnerBackers.length > 0
         ? `恭喜${winnerBackers.map(b => (b && typeof b === 'object' && b.id ? makePlayerToken('PLAYER', b.id, b.name) : b)).join('、')}買中頭馬！`

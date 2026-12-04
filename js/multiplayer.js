@@ -156,11 +156,12 @@ const HKMultiplayer = (() => {
 
   // 壓縮完賽結果封包 (僅傳 horseNum 與名次/時間/距離，免重傳整份 horse 物件，體積縮小 90%，大幅降低公共 MQTT 丟包風險！)
   function _packOutcomeForWire(outcome, raceIdx) {
-    const compactResults = Array.isArray(outcome.results)
+        const compactResults = Array.isArray(outcome.results)
       ? outcome.results.map(r => ({
           rank: r.rank,
           horseNum: r.horse ? r.horse.number : r.horseNum,
           isPlayer: Boolean(r.isPlayer),
+          vehicle: r.vehicle || 'horse',
           humanPlayerId: r.humanPlayerId || null,
           humanPlayerName: r.humanPlayerName || null,
           isBacked: Boolean(r.isBacked),
@@ -317,6 +318,7 @@ const HKMultiplayer = (() => {
           isHost: true,
           ready: true,
           mountNum: initialMeeting ? (initialMeeting.races[0].tipsterPicks[0] || 1) : 1,
+          vehicle: 'horse',
           betCount: 0,
           pickedHorses: [],
           totalPrize: 0,
@@ -499,6 +501,7 @@ const HKMultiplayer = (() => {
         isHost: false,
         ready: false,
         mountNum: defaultMount,
+        vehicle: 'horse',
         betCount: 0,
         pickedHorses: [],
         totalPrize: 0,
@@ -550,6 +553,13 @@ const HKMultiplayer = (() => {
       } else {
         player.mountNum = num;
         _syncRoomToAll();
+      }
+    } else if (msg.type === 'pick_vehicle') {
+      const v = (msg.vehicle === 'moto' || msg.vehicle === 'f1') ? msg.vehicle : 'horse';
+      player.vehicle = v;
+      _syncRoomToAll();
+      if (v !== 'horse') {
+        _emitRoomNotice(`🤡 ${player.name} 切換成搞怪載具：${v === 'f1' ? '🏎️ F1跑車' : '🏍️ 電單車'}（本場無獎金）`);
       }
     } else if (msg.type === 'jockey_input') {
       callbacks.onGuestInput(pid, msg.input);
@@ -894,7 +904,7 @@ const HKMultiplayer = (() => {
         }
         taken.add(m);
         p.mountNum = m;
-        humanPlayers.push({ id: p.id, name: p.name, horseNum: m });
+        humanPlayers.push({ id: p.id, name: p.name, horseNum: m, vehicle: p.vehicle || 'horse' });
       });
     }
 
@@ -951,7 +961,7 @@ const HKMultiplayer = (() => {
         if (rep) {
           p.racePrizeDelta = rep.totalEarn;
           p.totalPrize += rep.totalEarn;
-          if (rep.rank === 1) p.wins++;
+          if (rep.rank === 1 && !rep.isExhibition) p.wins++;
         }
       });
     }
@@ -1041,6 +1051,21 @@ const HKMultiplayer = (() => {
       return true;
     }
     return false;
+  }
+
+  function pickVehicle(vehicleType) {
+    const v = (vehicleType === 'moto' || vehicleType === 'f1') ? vehicleType : 'horse';
+    if (!room) return;
+    if (role === 'host') {
+      const me = room.players.find(p => p.id === myId);
+      if (me) me.vehicle = v;
+      _syncRoomToAll();
+      if (v !== 'horse') {
+        _emitRoomNotice(`🤡 ${myName} 切換成搞怪載具：${v === 'f1' ? '🏎️ F1跑車' : '🏍️ 電單車'}（本場無獎金）`);
+      }
+    } else if (role === 'guest') {
+      _sendToHost({ type: 'pick_vehicle', vehicle: v }, 1);
+    }
   }
 
   function setMyReady(ready, betCount = 0, pickedHorses = null) {
@@ -1170,6 +1195,7 @@ const HKMultiplayer = (() => {
         return {
           horse: h,
           isPlayer: Boolean(hm && hm.id === localPlayerId),
+          vehicle: (hm && (hm.vehicle === 'moto' || hm.vehicle === 'f1')) ? hm.vehicle : 'horse',
           humanPlayerId: hm ? hm.id : null,
           humanPlayerName: hm ? hm.name : null,
           isBacked: betSet.has(h.number),
@@ -1264,10 +1290,15 @@ const HKMultiplayer = (() => {
       },
 
       exportLocalReplayData(results) {
+        const vehicleMap = {};
+        this.runners.forEach(r => {
+          if (r.vehicle === 'moto' || r.vehicle === 'f1') vehicleMap[r.horse.number] = r.vehicle;
+        });
         return {
           race: this.race,
           mode: this.mode,
           playerHorseNum: this.playerHorseNum,
+          vehicleMap,
           betHorseNums: Array.from(betSet),
           frames: this.localReplayFrames,
           events: this.localReplayEvents,
@@ -1417,6 +1448,7 @@ const HKMultiplayer = (() => {
     hostFinishRace,
     hostAdvanceRace,
     pickMount,
+    pickVehicle,
     setMyReady,
     syncMyBetPicks,
     reportBetPrize,

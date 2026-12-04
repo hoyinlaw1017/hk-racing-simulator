@@ -2983,6 +2983,65 @@ kbd {
   }
 }
 
+/* 搞怪載具 (電單車 / F1 跑車) 選擇器樣式 */
+.vehicle-mode-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+.vehicle-mode-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 7px 6px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(15, 23, 42, 0.72);
+  color: #cbd5e1;
+  font-size: 0.78rem;
+  font-weight: 800;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.vehicle-mode-btn small {
+  font-size: 0.65rem;
+  font-weight: 600;
+  opacity: 0.78;
+}
+.vehicle-mode-btn:hover {
+  border-color: rgba(251, 191, 36, 0.55);
+  color: #ffffff;
+}
+.vehicle-mode-btn.active {
+  border-color: var(--hk-gold-bright);
+  background: linear-gradient(135deg, rgba(217, 119, 6, 0.35), rgba(10, 79, 60, 0.45));
+  color: #fef3c7;
+  box-shadow: 0 0 12px rgba(251, 191, 36, 0.25);
+}
+.vehicle-mode-btn.active[data-vehicle="moto"] {
+  border-color: #f97316;
+  background: linear-gradient(135deg, rgba(234, 88, 12, 0.4), rgba(15, 23, 42, 0.85));
+}
+.vehicle-mode-btn.active[data-vehicle="f1"] {
+  border-color: #ef4444;
+  background: linear-gradient(135deg, rgba(220, 38, 38, 0.42), rgba(15, 23, 42, 0.88));
+}
+.vehicle-warn-banner {
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: rgba(220, 38, 38, 0.16);
+  border: 1px solid rgba(248, 113, 113, 0.5);
+  color: #fecaca;
+  font-size: 0.75rem;
+  line-height: 1.45;
+}
+.vehicle-warn-banner.hidden {
+  display: none !important;
+}
+
 @media (max-width: 768px) {
   body.is-racing #btn-import-replay-nav,
   body.is-racing #btn-open-guide {

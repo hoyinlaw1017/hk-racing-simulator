@@ -143,6 +143,7 @@
     race: null,            // 目前顯示中的場次 (等同 meeting.races[viewingRaceIdx])
     inspectedHorseNum: 1,
     jockeyMountNum: 1,
+    jockeyVehicle: 'horse', // 'horse' (正式賽馬) | 'moto' (搞怪電單車・無獎金) | 'f1' (搞怪F1跑車・無獎金)
     jockeyViewMode: 'fpv', // 'fpv' (騎師第一人稱視角) | 'side' (橫向電視視角)
     paceMode: 'cruise',    // 'hold' (留力) | 'cruise' (順跑) | 'urge' (推騎) — 一鍵切換，毋須長按！
     // 下注模式暫存
@@ -405,6 +406,17 @@
       state.engine.input.urge = (mode === 'urge');
       if (isMpGuest()) HKMultiplayer.sendGuestInput(state.engine.input);
     }
+  }
+
+  // 同步搞怪座駕選擇 UI (正式賽馬 / 電單車 / F1跑車)
+  function syncVehicleUI() {
+    const v = state.jockeyVehicle || 'horse';
+    document.querySelectorAll('.vehicle-mode-btn').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.vehicle === v);
+    });
+    const warn = $('vehicle-exhibition-notice');
+    if (warn) warn.classList.toggle('hidden', v === 'horse');
+    updateRaceStartButtons();
   }
 
   // 依據目前視角，將方向輸入 (top/bottom/left/right) 對應至引擎動作 (up=內欄 lane-, down=外疊 lane+, hold=留力, urge=推騎)
@@ -706,13 +718,23 @@
     if (jockeyBtn) {
       jockeyBtn.disabled = false;
       jockeyBtn.classList.remove('control-locked');
-      jockeyBtn.textContent = `🏇 策騎上陣！開始第 ${curRace.raceNumber} 場「${curRace.name}」`;
+      if (state.jockeyVehicle === 'f1') {
+        jockeyBtn.textContent = `🏎️ 開 F1 跑車上陣！第 ${curRace.raceNumber} 場（搞怪無獎金）`;
+      } else if (state.jockeyVehicle === 'moto') {
+        jockeyBtn.textContent = `🏍️ 騎電單車上陣！第 ${curRace.raceNumber} 場（搞怪無獎金）`;
+      } else {
+        jockeyBtn.textContent = `🏇 策騎上陣！開始第 ${curRace.raceNumber} 場「${curRace.name}」`;
+      }
     }
     if (mobileBtn) {
       mobileBtn.disabled = false;
       mobileBtn.classList.remove('control-locked');
       if (state.mode === 'betting') {
         mobileBtn.textContent = `🏁 第${curRace.raceNumber}場開跑`;
+      } else if (state.jockeyVehicle === 'f1') {
+        mobileBtn.textContent = `🏎️ 第${curRace.raceNumber}場 F1出擊`;
+      } else if (state.jockeyVehicle === 'moto') {
+        mobileBtn.textContent = `🏍️ 第${curRace.raceNumber}場 電單車`;
       } else {
         const h = curRace.horses.find(x => x.number === state.jockeyMountNum) || curRace.horses[0];
         mobileBtn.textContent = h ? `🏇 第${curRace.raceNumber}場 騎${h.number}號` : '🏇 策騎上陣！';
@@ -1466,6 +1488,7 @@
       seed: raceSeed,
       localPlayerId: isMpHost() ? HKMultiplayer.getMyId() : 'local',
       playerHorseNum: state.mode === 'jockey' ? state.jockeyMountNum : null,
+      vehicleType: state.mode === 'jockey' ? state.jockeyVehicle : 'horse',
       humanPlayers: mpHumanPlayers,
       betHorseNums: betHorseNumsArr,
       roomBettors: mpRoomBettors,
@@ -1507,10 +1530,12 @@
       }
     });
 
-    // 準備直播 UI (聯機模式傳入全員資訊讓廣東話賽前旁述逐一點名！)
+    // 準備直播 UI (聯機模式傳入全員資訊；單人搞怪載具亦通知旁述開咪吐槽！)
     const mpContext = isMpHost()
       ? { mode: state.mode, humanPlayers: mpHumanPlayers || [], roomBettors: mpRoomBettors }
-      : null;
+      : (state.mode === 'jockey' && state.jockeyVehicle !== 'horse'
+        ? { mode: 'jockey', soloVehicle: state.jockeyVehicle, horseNum: state.jockeyMountNum }
+        : null);
     _prepareLiveRaceUI(state.race, betHorseNumsArr, mpContext);
 
     state.lastFrameTime = performance.now();
@@ -1607,9 +1632,18 @@
 
     if (state.mode === 'jockey') {
       const mount = race.horses.find(h => h.number === state.jockeyMountNum) || race.horses[0];
-      $('hud-mount-name').textContent = `${mount.number}號「${mount.name}」`;
-      $('pad-whip-label').textContent = '準備出閘！';
-      $('pad-whip-hint').textContent = '開閘即按！';
+      const activeRunner = state.engine && typeof state.engine.getPlayerRunner === 'function' ? state.engine.getPlayerRunner() : null;
+      const v = (activeRunner && activeRunner.vehicle) || state.jockeyVehicle || 'horse';
+      const vBadge = v === 'f1' ? '🏎️ F1跑車・' : v === 'moto' ? '🏍️ 電單車・' : '';
+      $('hud-mount-name').textContent = `${vBadge}${mount.number}號「${mount.name}」`;
+      if ($('hud-stamina-label')) {
+        $('hud-stamina-label').textContent = v === 'f1' ? '🔋 ERS電量' : v === 'moto' ? '⛽ 油箱能量' : '⚡ 體力值';
+      }
+      if ($('hud-rhythm-label')) {
+        $('hud-rhythm-label').textContent = v === 'f1' ? '🏎️ DRS增壓' : v === 'moto' ? '🏍️ 氮氣催油' : '🎯 節奏打鞭';
+      }
+      $('pad-whip-label').textContent = v === 'f1' ? '準備起跑！' : v === 'moto' ? '準備彈出！' : '準備出閘！';
+      $('pad-whip-hint').textContent = v === 'horse' ? '開閘即按！' : '開閘狂轟油門！';
       applyPaceMode('cruise');
     } else {
       renderLiveBetsStrip();
@@ -1713,6 +1747,8 @@
 
       const myHorseCrossed = p.x >= eng.race.distance;
       const myRemaining = eng.race.distance - p.x;
+      const isVehicle = p.vehicle === 'moto' || p.vehicle === 'f1';
+      const isF1 = p.vehicle === 'f1';
       const inWheelWhip = !myHorseCrossed
         && myRemaining <= 100
         && myRemaining > 0
@@ -1724,33 +1760,49 @@
       // 首次進入最後 100 米自動彈出「車輪鞭解鎖」熱血提示！
       if (inWheelWhip && !state.wheelWhipNotified) {
         state.wheelWhipNotified = true;
-        showCanvasToast('🔥 最後 100 米！車輪鞭解鎖！狂按 Space 必完美！', '#ef4444', 2200);
+        const wToast = isF1
+          ? '🏎️🔥 最後 100 米！DRS+ERS 終極超頻模式！狂按 Space！'
+          : isVehicle
+            ? '🏍️🔥 最後 100 米！紅線全油門氮氣狂飆！狂按 Space！'
+            : '🔥 最後 100 米！車輪鞭解鎖！狂按 Space 必完美！';
+        showCanvasToast(wToast, '#ef4444', 2200);
         HKSound.playCountdown(false);
       }
 
-      // 節奏打鞭游標 & 車輪鞭全條發光狀態
+      // 節奏打鞭游標 & 車輪鞭／載具全條發光狀態
       $('hud-rhythm-cursor').style.left = `${(eng.rhythmValue * 100).toFixed(1)}%`;
       const rhythmTrack = $('hud-rhythm-track');
-      if (rhythmTrack) rhythmTrack.classList.toggle('wheel-whip-active', inWheelWhip);
-      $('hud-whip-left').textContent = inWheelWhip
-        ? '🔥 車輪鞭 ∞'
-        : `鞭 ${eng.maxWhips - eng.whipsUsed}/${eng.maxWhips}`;
+      if (rhythmTrack) rhythmTrack.classList.toggle('wheel-whip-active', inWheelWhip || (isVehicle && eng.phase !== 'countdown'));
+      $('hud-whip-left').textContent = isF1
+        ? '🏎️ DRS ∞'
+        : isVehicle
+          ? '🏍️ 氮氣 ∞'
+          : inWheelWhip
+            ? '🔥 車輪鞭 ∞'
+            : `鞭 ${eng.maxWhips - eng.whipsUsed}/${eng.maxWhips}`;
 
-      // 動作標籤與打鞭黃金發光同步提示 (最後 100 米車輪鞭全程燃燒發光，免睇節奏狂按！)
+      // 動作標籤與打鞭黃金發光同步提示 (最後 100 米車輪鞭／搞怪載具氮氣全程發光，免睇節奏狂按！)
       const whipBtn = $('pad-whip');
       const whipHint = $('pad-whip-hint');
       if (eng.phase === 'countdown') {
-        $('pad-whip-label').textContent = '準備出閘';
+        $('pad-whip-label').textContent = isVehicle ? '準備起跑' : '準備出閘';
         if (whipHint) whipHint.textContent = '等鈴聲響起...';
         if (whipBtn) { whipBtn.classList.remove('sweet-glow', 'wheel-whip-glow'); }
       } else if (eng.phase === 'gate_window') {
-        $('pad-whip-label').textContent = '立即出閘！';
+        $('pad-whip-label').textContent = isF1 ? '🏎️ 彈射起步！' : isVehicle ? '🏍️ 彈離合衝出！' : '立即出閘！';
         if (whipHint) whipHint.textContent = '🔔 快按衝出！';
         if (whipBtn) { whipBtn.classList.add('sweet-glow'); whipBtn.classList.remove('wheel-whip-glow'); }
       } else if (myHorseCrossed) {
         $('pad-whip-label').textContent = '🏁 已衝過終點';
-        if (whipHint) whipHint.textContent = otherHumansRacing ? '等待其餘騎師衝線...' : '收韁緩步中...';
+        if (whipHint) whipHint.textContent = otherHumansRacing ? '等待其餘玩家衝線...' : '減速收韁中...';
         if (whipBtn) { whipBtn.classList.remove('sweet-glow', 'wheel-whip-glow'); }
+      } else if (isVehicle) {
+        $('pad-whip-label').textContent = isF1 ? '⚡ 開啟 DRS 渦輪！' : '🔥 催盡油門氮氣！';
+        if (whipHint) whipHint.textContent = p.stamina < 4 ? '能量不足！' : (inWheelWhip ? '最後100m 終極超頻狂按！' : '無須睇節奏狂按加速！');
+        if (whipBtn) {
+          whipBtn.classList.toggle('wheel-whip-glow', inWheelWhip && p.stamina >= 4);
+          whipBtn.classList.toggle('sweet-glow', !inWheelWhip && p.stamina >= 4);
+        }
       } else if (inWheelWhip) {
         $('pad-whip-label').textContent = '🔥 車輪鞭連打！';
         if (whipHint) whipHint.textContent = p.stamina < 4 ? '體力已盡！' : '免睇節奏狂按必完美！';
@@ -1774,8 +1826,13 @@
 
       const tag = $('hud-status-tag');
       if (myHorseCrossed) {
-        tag.textContent = otherHumansRacing ? '🏁 已衝過終點！等待其餘騎師衝線...' : '🏁 已衝過終點！收韁緩步中';
+        tag.textContent = otherHumansRacing ? '🏁 已衝過終點！等待其餘玩家衝線...' : '🏁 已衝過終點！收韁緩步中';
         tag.className = 'status-tag draft';
+      } else if (isVehicle) {
+        tag.textContent = isF1
+          ? (inWheelWhip ? '🏎️🔥 最後100米 DRS 全開極速衝線！' : '🏎️ F1 方程式搞怪出擊（娛樂賽無獎金）')
+          : (inWheelWhip ? '🏍️🔥 最後100米 紅線全油門衝線！' : '🏍️ 重機電單車搞怪出擊（娛樂賽無獎金）');
+        tag.className = 'status-tag boost';
       } else if (p.isBoxed) {
         tag.textContent = '⚠️ 前方塞車受阻！快移欄';
         tag.className = 'status-tag warn';
@@ -1917,10 +1974,16 @@
         : isOtherHuman
           ? 'style="background:rgba(16,185,129,0.14)"'
           : r.isBacked ? 'style="background:rgba(251,191,36,0.12)"' : '';
-      const badge = isMe ? ' <span class="style-pill" style="background:#0284c7">你策騎</span>'
+      const isVehEntry = r.vehicle === 'moto' || r.vehicle === 'f1';
+      const vBadge = r.vehicle === 'f1'
+        ? ' <span class="style-pill" style="background:#dc2626">🏎️F1跑車・無獎金</span>'
+        : r.vehicle === 'moto'
+          ? ' <span class="style-pill" style="background:#ea580c">🏍️電單車・無獎金</span>'
+          : '';
+      const badge = (isMe ? ` <span class="style-pill" style="background:#0284c7">${isVehEntry ? '你駕駛' : '你策騎'}</span>`
                   : isOtherHuman ? ` <span class="style-pill" style="background:#059669">👤${r.humanPlayerName}</span>`
-                  : r.isBacked ? ' <span class="style-pill" style="background:#d97706">已投注</span>' : '';
-      const jockeyCol = isMe ? '<strong>你 (客串騎師)</strong>'
+                  : r.isBacked ? ' <span class="style-pill" style="background:#d97706">已投注</span>' : '') + vBadge;
+      const jockeyCol = isMe ? `<strong>你 (${r.vehicle === 'f1' ? 'F1車手' : r.vehicle === 'moto' ? '重機車手' : '客串騎師'})</strong>`
                       : isOtherHuman ? `<strong>${r.humanPlayerName}</strong>`
                       : r.horse.jockey.name;
       return `
@@ -2041,35 +2104,45 @@
       }
       const rep = myJockeyReport;
       const mount = race.horses.find(h => h.number === (rep.horseNum || state.jockeyMountNum)) || race.horses[0];
+      const isExhibition = Boolean(rep.isExhibition || rep.vehicle === 'moto' || rep.vehicle === 'f1');
 
-      state.profile.jockeyRides++;
-      if (rep.rank === 1) state.profile.jockeyWins++;
-      if (rep.rank <= 3) state.profile.jockeyPlaces++;
-      state.profile.jockeyEarnings += rep.totalEarn;
-      setActiveBalance(getActiveBalance() + rep.totalEarn);
+      if (!isExhibition) {
+        state.profile.jockeyRides++;
+        if (rep.rank === 1) state.profile.jockeyWins++;
+        if (rep.rank <= 3) state.profile.jockeyPlaces++;
+        state.profile.jockeyEarnings += rep.totalEarn;
+        setActiveBalance(getActiveBalance() + rep.totalEarn);
+      }
 
+      const vName = rep.vehicle === 'f1' ? '🏎️ F1跑車' : rep.vehicle === 'moto' ? '🏍️ 電單車' : `${mount.number}號「${mount.name}」`;
       state.profile.history.unshift({
         mode: 'jockey',
         raceLabel: `第${race.raceNumber}場 ${race.venue.shortName} ${race.distance}m`,
-        detail: `策騎 ${mount.number}號「${mount.name}」獲第 ${rep.rank} 名 (評級 ${rep.grade})`,
-        net: rep.totalEarn
+        detail: isExhibition
+          ? `🤡 搞怪駕駛 ${vName} 獲第 ${rep.rank} 名 (純娛樂無獎金)`
+          : `策騎 ${mount.number}號「${mount.name}」獲第 ${rep.rank} 名 (評級 ${rep.grade})`,
+        net: isExhibition ? 0 : rep.totalEarn
       });
 
       if (rep.rank === 1) HKSound.playFanfare(true);
       else if (rep.rank <= 3) HKSound.playFanfare(false);
+
+      const earnLine = isExhibition
+        ? `<p style="font-size:0.84rem;color:#fca5a5;font-weight:700">🤡 搞怪娛樂模式（${vName}）：不設策騎費及獎金分成 ＝ <strong>$0</strong>（不計入正式勝場）</p>`
+        : `<p class="muted" style="font-size:0.84rem">策騎費 ${fmtMoney(rep.ridingFee)} + 獎金分成 ${fmtMoney(rep.prizeShare)} ＝ <strong style="color:#6ee7b7">+${fmtMoney(rep.totalEarn)}</strong></p>`;
 
       $('res-jockey-content').innerHTML = `
         <div class="jockey-grade-box">
           <div class="jockey-summary-top">
             <div class="grade-circle">${rep.grade}</div>
             <div>
-              <h4 style="font-size:1.12rem">第 ${rep.rank} 名完賽！策騎評分 ${rep.score} 分</h4>
-              <p class="muted" style="font-size:0.84rem">策騎費 ${fmtMoney(rep.ridingFee)} + 獎金分成 ${fmtMoney(rep.prizeShare)} ＝ <strong style="color:#6ee7b7">+${fmtMoney(rep.totalEarn)}</strong></p>
+              <h4 style="font-size:1.12rem">第 ${rep.rank} 名完賽！${isExhibition ? `${vName} 娛樂登場` : `策騎評分 ${rep.score} 分`}</h4>
+              ${earnLine}
             </div>
           </div>
           <div class="jockey-metrics-grid">
-            <div class="jm-box"><span>出閘反應</span><strong>${rep.stats.gateGrade}</strong></div>
-            <div class="jm-box"><span>完美節奏打鞭</span><strong>${rep.stats.perfectWhips} / ${rep.stats.totalWhips} 次</strong></div>
+            <div class="jm-box"><span>起步反應</span><strong>${rep.stats.gateGrade}</strong></div>
+            <div class="jm-box"><span>${isExhibition ? '渦輪 / 氮氣加速' : '完美節奏打鞭'}</span><strong>${rep.stats.perfectWhips} / ${rep.stats.totalWhips} 次</strong></div>
             <div class="jm-box"><span>遮擋省力時間</span><strong>${rep.stats.draftSeconds.toFixed(1)} 秒</strong></div>
             <div class="jm-box"><span>受阻塞車時間</span><strong>${rep.stats.boxedSeconds.toFixed(1)} 秒</strong></div>
           </div>
@@ -2522,6 +2595,10 @@
           if (me) {
             state.mpMyReady = Boolean(me.ready);
             if (me.mountNum) state.jockeyMountNum = me.mountNum;
+            if (me.vehicle && me.vehicle !== state.jockeyVehicle) {
+              state.jockeyVehicle = me.vehicle;
+              syncVehicleUI();
+            }
           }
           updateTopbar();
           updateRaceStartButtons();
@@ -2635,7 +2712,10 @@
         if (!ev) return;
         const col = ev.type === 'perfect' ? '#fbbf24' : ev.type === 'good' ? '#4ade80' : '#f87171';
         showCanvasToast(ev.text, col, category === 'gate' ? 1800 : 1100);
-        if (ev.type === 'perfect') HKSound.playWhip(true);
+        const me = state.engine && typeof state.engine.getPlayerRunner === 'function' ? state.engine.getPlayerRunner() : null;
+        if (me && (me.vehicle === 'moto' || me.vehicle === 'f1') && typeof HKSound.playEngineRev === 'function') {
+          HKSound.playEngineRev(me.vehicle);
+        } else if (ev.type === 'perfect') HKSound.playWhip(true);
         else if (category === 'whip') HKSound.playWhip(false);
         else HKSound.playClick();
       },
@@ -2806,8 +2886,9 @@
       if (p) {
         const isMe = p.id === myId;
         const crown = p.isHost ? '👑 ' : '';
+        const vTag = p.vehicle === 'f1' ? '・🏎️F1' : p.vehicle === 'moto' ? '・🏍️重機' : '';
         const roleSub = rm.mode === 'jockey'
-          ? `座騎 #${p.mountNum || '-'}`
+          ? `座騎 #${p.mountNum || '-'}${vTag}`
           : `籌碼 ${fmtMoney(p.balance ?? 10000)}${p.betCount > 0 ? `・${p.betCount}注` : ''}`;
         const readyHtml = p.isHost
           ? '<span class="mp-ready-ok">👑 房主就緒</span>'
@@ -3330,6 +3411,22 @@
         '#fbbf24',
         1200
       );
+    });
+
+    // 搞怪出賽座駕切換器 (正式賽馬 / 電單車 / F1跑車)
+    document.querySelectorAll('.vehicle-mode-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        HKSound.playClick();
+        const v = btn.dataset.vehicle || 'horse';
+        state.jockeyVehicle = (v === 'moto' || v === 'f1') ? v : 'horse';
+        if (state.jockeyVehicle !== 'horse' && typeof HKSound.playEngineRev === 'function') {
+          HKSound.playEngineRev(state.jockeyVehicle);
+        }
+        if (isMpRoom() && typeof HKMultiplayer.pickVehicle === 'function') {
+          HKMultiplayer.pickVehicle(state.jockeyVehicle);
+        }
+        syncVehicleUI();
+      });
     });
 
     // 玩法與致勝攻略彈窗

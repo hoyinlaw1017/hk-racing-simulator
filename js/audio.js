@@ -157,6 +157,55 @@ const HKSound = (() => {
     }
   }
 
+  // 搞怪載具專屬音效：電單車引擎轟鳴 / F1 高轉 V10 引擎尖嘯＋渦輪增壓！
+  function playEngineRev(vehicleType = 'moto') {
+    const c = ensureCtx();
+    if (!c) return;
+    const now = c.currentTime;
+    const isF1 = vehicleType === 'f1';
+    const dur = isF1 ? 0.42 : 0.34;
+
+    const osc1 = c.createOscillator();
+    const osc2 = c.createOscillator();
+    const filter = c.createBiquadFilter();
+    const g = c.createGain();
+
+    osc1.type = 'sawtooth';
+    osc2.type = isF1 ? 'square' : 'triangle';
+
+    if (isF1) {
+      osc1.frequency.setValueAtTime(380, now);
+      osc1.frequency.exponentialRampToValueAtTime(1080, now + 0.18);
+      osc1.frequency.exponentialRampToValueAtTime(820, now + dur);
+      osc2.frequency.setValueAtTime(760, now);
+      osc2.frequency.exponentialRampToValueAtTime(1620, now + 0.20);
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(1400, now);
+      filter.Q.value = 1.6;
+    } else {
+      osc1.frequency.setValueAtTime(95, now);
+      osc1.frequency.exponentialRampToValueAtTime(255, now + 0.16);
+      osc1.frequency.exponentialRampToValueAtTime(165, now + dur);
+      osc2.frequency.setValueAtTime(190, now);
+      osc2.frequency.exponentialRampToValueAtTime(420, now + 0.18);
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(780, now);
+    }
+
+    const peak = ducked ? 0.08 : 0.16;
+    g.gain.setValueAtTime(0.01, now);
+    g.gain.linearRampToValueAtTime(peak, now + 0.04);
+    g.gain.exponentialRampToValueAtTime(0.002, now + dur);
+
+    osc1.connect(filter);
+    osc2.connect(filter);
+    filter.connect(g).connect(c.destination);
+    osc1.start(now);
+    osc2.start(now);
+    osc1.stop(now + dur + 0.02);
+    osc2.stop(now + dur + 0.02);
+  }
+
   // 單下馬蹄聲
   function playHoofbeat(isDirt = false) {
     const c = ensureCtx();
@@ -279,6 +328,7 @@ const HKSound = (() => {
     playCountdown,
     playGateBell,
     playWhip,
+    playEngineRev,
     startRaceAmbience,
     setCrowdIntensity,
     setDucking,
