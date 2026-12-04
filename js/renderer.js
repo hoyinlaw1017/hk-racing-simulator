@@ -1150,10 +1150,10 @@ const HKRaceRenderer = (() => {
           ctx.arc(s.x * W, s.y * skyBottom, s.r, 0, Math.PI * 2);
           ctx.fill();
         }
-        // 高樓剪影 (慢速視差)
-        const parallaxX = (camPx * 0.12) % this.skylineBuildings.totalWidth;
+        // 高樓剪影 (慢速視差：馬匹由右向左衝刺，背景向左→右移動！)
+        const parallaxX = ((camPx * 0.12) % this.skylineBuildings.totalWidth + this.skylineBuildings.totalWidth) % this.skylineBuildings.totalWidth;
         for (let repeat = -1; repeat <= 1; repeat++) {
-          const baseOffset = -parallaxX + repeat * this.skylineBuildings.totalWidth;
+          const baseOffset = parallaxX + repeat * this.skylineBuildings.totalWidth;
           for (const b of this.skylineBuildings.list) {
             const bx = baseOffset + b.x;
             if (bx + b.w < -20 || bx > W + 20) continue;
@@ -1179,7 +1179,7 @@ const HKRaceRenderer = (() => {
         ctx.moveTo(0, skyBottom + 10);
         const mountainShift = camPx * 0.06;
         for (let x = 0; x <= W + 40; x += 40) {
-          const worldX = x + mountainShift;
+          const worldX = x - mountainShift;
           const ridge = Math.sin(worldX * 0.004) * 32 + Math.cos(worldX * 0.011) * 16 + 44;
           ctx.lineTo(x, skyBottom - ridge);
         }
@@ -1190,7 +1190,7 @@ const HKRaceRenderer = (() => {
 
       // 經典馬場看台與馬會大螢幕 (中速視差)
       const standUnit = 420;
-      const standOffset = -((camPx * 0.35) % standUnit);
+      const standOffset = ((camPx * 0.35) % standUnit + standUnit) % standUnit;
       for (let sx = standOffset - standUnit; sx < W + standUnit; sx += standUnit) {
         // 看台主體
         ctx.fillStyle = venue.isNight ? '#192638' : '#e2e8f0';
@@ -1220,7 +1220,7 @@ const HKRaceRenderer = (() => {
       // 跑馬地夜賽：大型射燈柱與光暈
       if (venue.isNight) {
         const lightSpacing = 280;
-        const lOff = -((camPx * 0.5) % lightSpacing);
+        const lOff = ((camPx * 0.5) % lightSpacing + lightSpacing) % lightSpacing;
         for (let lx = lOff - lightSpacing; lx < W + lightSpacing; lx += lightSpacing) {
           ctx.fillStyle = '#334155';
           ctx.fillRect(lx, skyBottom - 105, 5, 118);
@@ -1273,11 +1273,12 @@ const HKRaceRenderer = (() => {
       }
       ctx.fillRect(0, trackTop, W, trackH);
 
-      // 垂直剪草紋 / 泥地紋理 (快速滾動，強化速度感)
+      // 垂直剪草紋 / 泥地紋理 (向左→右快速滾動，配合馬匹由右向左衝刺！)
       const stripeW = 48;
-      const offset = -((this.cameraX * PIXELS_PER_METER) % (stripeW * 2));
+      const period = stripeW * 2;
+      const offset = ((this.cameraX * PIXELS_PER_METER) % period + period) % period;
       ctx.fillStyle = isDirt ? 'rgba(255,235,200,0.06)' : 'rgba(255,255,255,0.055)';
-      for (let sx = offset - stripeW * 2; sx < W + stripeW * 2; sx += stripeW * 2) {
+      for (let sx = offset - period; sx < W + period; sx += period) {
         ctx.fillRect(sx, trackTop, stripeW, trackH);
       }
 
@@ -1297,11 +1298,12 @@ const HKRaceRenderer = (() => {
 
     _drawTrackMarkers(ctx, W, trackTop, trackBottom, race, engine) {
       const dist = race.distance;
+      const toScreenX = (m) => W - (m - this.cameraX) * PIXELS_PER_METER;
 
-      // 1. 距離標誌牌 (每 200 米一支紅白距離柱)
+      // 1. 距離標誌牌 (每 200 米一支紅白距離柱，香港直播由右向左推進!)
       for (let m = 200; m < dist; m += 200) {
         const rem = dist - m;
-        const sx = (m - this.cameraX) * PIXELS_PER_METER;
+        const sx = toScreenX(m);
         if (sx < -40 || sx > W + 40) continue;
 
         // 場地微線
@@ -1326,35 +1328,34 @@ const HKRaceRenderer = (() => {
         ctx.fillText(`${rem}m`, sx, trackTop - 26);
       }
 
-      // 2. 起步閘廂 (x = 0)
-      const gateX = (0 - this.cameraX) * PIXELS_PER_METER;
+      // 2. 起步閘廂 (位於右側 x = 0，馬匹向左彈出！)
+      const gateX = toScreenX(0);
       if (gateX > -80 && gateX < W + 80) {
         ctx.fillStyle = 'rgba(226, 232, 240, 0.85)';
-        ctx.fillRect(gateX - 18, trackTop - 10, 8, trackBottom - trackTop + 16);
+        ctx.fillRect(gateX + 10, trackTop - 10, 8, trackBottom - trackTop + 16);
         ctx.fillStyle = '#1e293b';
-        ctx.fillRect(gateX - 24, trackTop - 20, 44, 14);
+        ctx.fillRect(gateX - 20, trackTop - 20, 44, 14);
         ctx.fillStyle = '#fbbf24';
         ctx.font = 'bold 10px sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText('START', gateX - 2, trackTop - 10);
+        ctx.fillText('START', gateX + 2, trackTop - 10);
 
-        // 倒數時顯示緊閉的金屬閘門
+        // 倒數時顯示緊閉的金屬閘門 (位於起點左側前方)
         if (engine.phase === 'countdown') {
           ctx.strokeStyle = '#e2e8f0';
           ctx.lineWidth = 3;
           ctx.beginPath();
-          ctx.moveTo(gateX + 14, trackTop);
-          ctx.lineTo(gateX + 14, trackBottom);
+          ctx.moveTo(gateX - 14, trackTop);
+          ctx.lineTo(gateX - 14, trackBottom);
           ctx.stroke();
         }
       }
 
-      // 3. 終點線 (Winning Post, x = dist)
-      const finishX = (dist - this.cameraX) * PIXELS_PER_METER;
+      // 3. 終點線 (Winning Post，位於左側 x = dist！)
+      const finishX = toScreenX(dist);
       if (finishX > -60 && finishX < W + 60) {
         // 紅白格仔終點線
         const sq = 10;
-        const trackH = trackBottom - trackTop;
         for (let y = trackTop; y < trackBottom; y += sq) {
           const odd = Math.floor((y - trackTop) / sq) % 2 === 0;
           ctx.fillStyle = odd ? '#ffffff' : '#dc2626';
@@ -1385,7 +1386,7 @@ const HKRaceRenderer = (() => {
 
     _drawRail(ctx, W, y, isTop, isNight) {
       const postSpacing = 62;
-      const offset = -((this.cameraX * PIXELS_PER_METER) % postSpacing);
+      const offset = ((this.cameraX * PIXELS_PER_METER) % postSpacing + postSpacing) % postSpacing;
 
       ctx.fillStyle = isNight ? '#cbd5e1' : '#f8fafc';
       for (let x = offset - postSpacing; x < W + postSpacing; x += postSpacing) {
@@ -1399,7 +1400,7 @@ const HKRaceRenderer = (() => {
 
     _drawParticles(ctx, trackTop, trackH, particles) {
       for (const p of particles) {
-        const sx = (p.x - this.cameraX) * PIXELS_PER_METER;
+        const sx = this.width - (p.x - this.cameraX) * PIXELS_PER_METER;
         const sy = trackTop + ((p.lane + 0.5) / HKRaceEngine.NUM_LANES) * trackH + 10;
         const alpha = Math.max(0, p.life / p.maxLife);
         ctx.globalAlpha = alpha;
@@ -1411,9 +1412,9 @@ const HKRaceRenderer = (() => {
       ctx.globalAlpha = 1;
     }
 
-    // 繪製精細動態奔馳馬匹與騎師
+    // 繪製精細動態奔馳馬匹與騎師 (香港真實電視直播視角：由右向左疾馳衝線！)
     _drawHorseAndJockey(ctx, runner, trackTop, trackH, isNight, engine) {
-      const sx = (runner.x - this.cameraX) * PIXELS_PER_METER;
+      const sx = this.width - (runner.x - this.cameraX) * PIXELS_PER_METER;
       if (sx < -90 || sx > this.width + 90) return;
 
       const laneRatio = (runner.lane + 0.52) / HKRaceEngine.NUM_LANES;
@@ -1428,7 +1429,8 @@ const HKRaceRenderer = (() => {
 
       ctx.save();
       ctx.translate(sx, sy + bob);
-      ctx.scale(scale, scale);
+      // 水平翻轉讓馬匹與騎師朝左 (由右→左衝向終點)，文字再局部反轉保持正向清晰！
+      ctx.scale(-scale, scale);
 
       // 1. 地面陰影
       ctx.fillStyle = isNight ? 'rgba(0,0,0,0.45)' : 'rgba(0,0,0,0.28)';
@@ -1566,16 +1568,20 @@ const HKRaceRenderer = (() => {
       drawLeg(-12, 3, -rl1 - 0.1, -rl2 - 0.25, coat.body);
       drawLeg(15, 3, -fl1 + 0.15, -fl2 + 0.05, coat.body);
 
-      // 9. 鞍布與馬匹號碼 (香港賽馬特色白底黑字鞍布)
+      // 9. 鞍布與馬匹號碼 (香港賽馬特色白底黑字鞍布，局部正向繪製數字不倒轉！)
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(-10, -11, 16, 11);
       ctx.strokeStyle = '#0f172a';
       ctx.lineWidth = 1;
       ctx.strokeRect(-10, -11, 16, 11);
+      ctx.save();
+      ctx.translate(-2, -2.5);
+      ctx.scale(-1, 1);
       ctx.fillStyle = '#0f172a';
       ctx.font = 'bold 9px sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(String(runner.horse.number), -2, -2.5);
+      ctx.fillText(String(runner.horse.number), 0, 0);
+      ctx.restore();
 
       // 10. 騎師 (穿著該馬專屬綵衣 + 頭盔)
       // 馬褲
@@ -1632,8 +1638,10 @@ const HKRaceRenderer = (() => {
         ctx.stroke();
       }
 
-      // 11. 頭頂標籤 (玩家 / 聯機對手 / 投注馬匹 / 編號牌)
+      // 11. 頭頂標籤 (玩家 / 聯機對手 / 投注馬匹 / 編號牌，局部正向繪製文字不鏡像！)
       const tagY = -36;
+      ctx.save();
+      ctx.scale(-1, 1);
       if (runner.isPlayer) {
         ctx.fillStyle = runner.isBoxed ? '#dc2626' : '#f59e0b';
         this._roundRect(ctx, -24, tagY - 12, 48, 16, 4);
@@ -1669,6 +1677,7 @@ const HKRaceRenderer = (() => {
         ctx.textAlign = 'center';
         ctx.fillText(String(runner.horse.number), 0, tagY + 0.5);
       }
+      ctx.restore();
 
       ctx.restore();
     }
@@ -1695,21 +1704,22 @@ const HKRaceRenderer = (() => {
     }
 
     // 依「尚餘距離 rem」與「跑道線 lane (0=內欄..6=外疊)」計算馬場環形跑道上的精準螢幕座標
+    // 180° 實景朝向（真實香港沙田／跑馬地看台地圖）：下方為最後直路（右 → 左衝線），終點線位於左下方，順時針右轉！
     _sampleOvalPoint(rem, laneNorm, geom, profile) {
       const { cx, cy, halfS, rx, ry, trackWidth } = geom;
       // radialOff: 負值靠內欄，正值靠外疊
       const radialOff = (laneNorm - 0.5) * trackWidth * 0.72;
 
       if (profile.isStraight) {
-        // 沙田 1000m 經典直路賽：由左側直路起點一路直衝右側終點柱
+        // 沙田 1000m 經典直路賽：下方直路由右側起點直衝左下方終點線 (右 → 左！)
         const frac = Math.max(0, Math.min(1, 1 - rem / 1000));
-        const x0 = cx - halfS - rx * 0.92;
-        const x1 = cx + halfS;
+        const x0 = cx + halfS + rx * 0.92;
+        const x1 = cx - halfS;
         return {
           x: x0 + (x1 - x0) * frac,
-          y: (cy - ry) - radialOff,
+          y: (cy + ry) + radialOff,
           nx: 0,
-          ny: -1
+          ny: 1
         };
       }
 
@@ -1719,43 +1729,43 @@ const HKRaceRenderer = (() => {
       const s3 = s2 + profile.backStraightLen;
 
       if (s <= s1) {
-        // 最後直路 (頂部，前進方向由左至右 → 衝向終點柱)
-        const t = s / Math.max(1, s1); // 0=終點(右), 1=入直路(左)
-        return {
-          x: (cx + halfS) - (2 * halfS) * t,
-          y: (cy - ry) - radialOff,
-          nx: 0,
-          ny: -1
-        };
-      } else if (s <= s2) {
-        // 最後大彎位 (左側順時針右轉彎：由左下轉上左上)
-        const t = (s - s1) / Math.max(1, profile.homeBendLen);
-        const theta = -Math.PI * 0.5 - t * Math.PI; // -pi/2 -> -3pi/2
-        const cosT = Math.cos(theta);
-        const sinT = Math.sin(theta);
-        return {
-          x: (cx - halfS) + cosT * (rx + radialOff),
-          y: cy + sinT * (ry + radialOff),
-          nx: cosT,
-          ny: sinT
-        };
-      } else if (s <= s3) {
-        // 對面直路 (底部，前進方向由右至左 ←)
-        const t = (s - s2) / Math.max(1, profile.backStraightLen);
+        // 最後直路 (底部，前進方向由右至左 ← 衝向左下方終點柱！)
+        const t = s / Math.max(1, s1); // 0=終點(左下), 1=入直路(右下)
         return {
           x: (cx - halfS) + (2 * halfS) * t,
           y: (cy + ry) + radialOff,
           nx: 0,
           ny: 1
         };
-      } else {
-        // 首彎 (右側順時針右轉彎：由右上轉下右下)
-        const t = (s - s3) / Math.max(1, profile.firstBendLen);
+      } else if (s <= s2) {
+        // 最後大彎位 (右側順時針右轉彎：由右上轉落右下)
+        const t = (s - s1) / Math.max(1, profile.homeBendLen);
         const theta = Math.PI * 0.5 - t * Math.PI; // +pi/2 -> -pi/2
         const cosT = Math.cos(theta);
         const sinT = Math.sin(theta);
         return {
           x: (cx + halfS) + cosT * (rx + radialOff),
+          y: cy + sinT * (ry + radialOff),
+          nx: cosT,
+          ny: sinT
+        };
+      } else if (s <= s3) {
+        // 對面直路 (頂部，前進方向由左至右 →)
+        const t = (s - s2) / Math.max(1, profile.backStraightLen);
+        return {
+          x: (cx + halfS) - (2 * halfS) * t,
+          y: (cy - ry) - radialOff,
+          nx: 0,
+          ny: -1
+        };
+      } else {
+        // 首彎 (左側順時針右轉彎：由左下轉上左上)
+        const t = (s - s3) / Math.max(1, profile.firstBendLen);
+        const theta = -Math.PI * 0.5 - t * Math.PI; // -pi/2 -> -3pi/2
+        const cosT = Math.cos(theta);
+        const sinT = Math.sin(theta);
+        return {
+          x: (cx - halfS) + cosT * (rx + radialOff),
           y: cy + sinT * (ry + radialOff),
           nx: cosT,
           ny: sinT
@@ -1802,7 +1812,7 @@ const HKRaceRenderer = (() => {
       ctx.fillText(`${venue.shortName} ${dist}m`, mx + 9, my + (isNarrow ? 12 : 14));
       ctx.textAlign = 'right';
       ctx.fillStyle = '#fbbf24';
-      ctx.fillText(profile.isStraight ? '➡ 直路' : '↻ 右轉', mx + mapW - 9, my + (isNarrow ? 12 : 14));
+      ctx.fillText(profile.isStraight ? '⬅ 直路' : '↻ 右轉', mx + mapW - 9, my + (isNarrow ? 12 : 14));
 
       // 環形跑道幾何參數 (沙田長橢圓 / 跑馬地緊湊短圈)
       const headerH = isNarrow ? 17 : 20;
@@ -1867,31 +1877,31 @@ const HKRaceRenderer = (() => {
         ctx.lineTo(pFinish.x, pFinish.y);
         ctx.stroke();
       } else {
-        // 高亮首彎與最後大彎位 (頭馬正在轉哪個彎，哪個彎即刻閃耀青藍高光！)
+        // 高亮首彎與最後大彎位 (180° 旋轉後：右側為最後大彎位、左側為首彎，下方為金色最後直路！)
         ctx.save();
         ctx.beginPath();
-        ctx.ellipse(cx - halfS, cy, rx, ry, 0, Math.PI * 0.5, Math.PI * 1.5, false);
+        ctx.ellipse(cx + halfS, cy, rx, ry, 0, -Math.PI * 0.5, Math.PI * 0.5, false);
         ctx.strokeStyle = inHomeBend ? 'rgba(56, 189, 248, 0.85)' : 'rgba(56, 189, 248, 0.25)';
         ctx.lineWidth = inHomeBend ? trackWidth * 0.64 : trackWidth * 0.30;
         ctx.stroke();
 
         if (inFirstBend) {
           ctx.beginPath();
-          ctx.ellipse(cx + halfS, cy, rx, ry, 0, -Math.PI * 0.5, Math.PI * 0.5, false);
+          ctx.ellipse(cx - halfS, cy, rx, ry, 0, Math.PI * 0.5, Math.PI * 1.5, false);
           ctx.strokeStyle = 'rgba(56, 189, 248, 0.85)';
           ctx.lineWidth = trackWidth * 0.64;
           ctx.stroke();
         }
 
-        // 金色最後直路 (頂部左 → 右)
+        // 金色最後直路 (底部由右 → 左衝向左下方終點線！)
         ctx.beginPath();
-        ctx.moveTo(cx - halfS, cy - ry);
-        ctx.lineTo(cx + halfS, cy - ry);
+        ctx.moveTo(cx - halfS, cy + ry);
+        ctx.lineTo(cx + halfS, cy + ry);
         ctx.strokeStyle = (leadRem > 0 && leadRem <= profile.straightLen) ? 'rgba(251, 191, 36, 0.92)' : 'rgba(251, 191, 36, 0.55)';
         ctx.lineWidth = trackWidth * 0.45;
         ctx.stroke();
 
-        // 順時針前進小箭咀 (對面直路中點向左 ←、最後直路中點向右 →)
+        // 順時針前進小箭咀 (頂部對面直路向右 ▶、底部最後直路向左 ◀)
         ctx.fillStyle = 'rgba(255,255,255,0.65)';
         ctx.font = `bold ${isNarrow ? 7 : 8}px sans-serif`;
         ctx.textAlign = 'center';
@@ -1900,7 +1910,7 @@ const HKRaceRenderer = (() => {
         ctx.restore();
       }
 
-      // 3. 起步閘廂標記 (綠白線) 與 終點線 (紅白線)
+      // 3. 起步閘廂標記 (綠白線) 與 終點線 (紅白線，位於下方看台前左下方！)
       const pGate = this._sampleOvalPoint(dist, 0.5, geom, profile);
       ctx.save();
       ctx.strokeStyle = '#4ade80';
@@ -1910,7 +1920,7 @@ const HKRaceRenderer = (() => {
       ctx.lineTo(pGate.x + pGate.nx * (trackWidth * 0.62), pGate.y + pGate.ny * (trackWidth * 0.62));
       ctx.stroke();
 
-      // 終點線 (固定於頂部右側終點柱)
+      // 終點線 (固定於下方看台前左側終點柱)
       const pFin = this._sampleOvalPoint(0, 0.5, geom, profile);
       ctx.strokeStyle = '#ef4444';
       ctx.lineWidth = 3;
@@ -2137,23 +2147,23 @@ const HKRaceRenderer = (() => {
     const shown = results.slice(0, maxShow);
     const secondGap = shown[1] ? shown[1].lengthsBehind : 1.0;
 
-    // 依差距自動調整基礎比例，放大模式額外 x1.9 檢視鼻位！
+    // 依差距自動調整基礎比例，放大模式額外 x1.9 檢視鼻位！(香港真實終點影相：由右向左衝過左側紅線！)
     const basePxPerLength = secondGap < 0.35 ? 165 : secondGap < 1.0 ? 115 : 78;
     const pxPerLength = basePxPerLength * (zoom === 2 ? 1.85 : 1.0);
-    const finishLineX = Math.round(W * 0.78);
+    const finishLineX = Math.round(W * 0.22);
     const horseScale = zoom === 2 ? 1.25 : 1.04;
 
     // 依畫面由上而下錯開各駒跑道位置，讓每匹馬的馬頭與鼻尖清楚無遮擋
     const laneSlots = [0.24, 0.56, 0.38, 0.74, 0.88];
 
-    // 3. 繪製官方底部距離尺規刻度
+    // 3. 繪製官方底部距離尺規刻度 (終點線在左，落後馬位向右延伸)
     ctx.fillStyle = 'rgba(7, 17, 26, 0.85)';
     ctx.fillRect(0, H - 26, W, 26);
     ctx.strokeStyle = 'rgba(255,255,255,0.28)';
     ctx.lineWidth = 1;
     for (let len = 0; len <= 8; len += 0.25) {
-      const tx = finishLineX - len * pxPerLength;
-      if (tx < 12) break;
+      const tx = finishLineX + len * pxPerLength;
+      if (tx > W - 12) break;
       const isMajor = Math.abs(len - Math.round(len)) < 0.01;
       ctx.beginPath();
       ctx.moveTo(tx, H - 26);
@@ -2167,26 +2177,26 @@ const HKRaceRenderer = (() => {
       }
     }
 
-    // 4. 繪製每一匹衝線馬匹 (馬鼻精準對齊 finishLineX - lengthsBehind * pxPerLength!)
+    // 4. 繪製每一匹衝線馬匹 (馬鼻朝左精準對齊 finishLineX + lengthsBehind * pxPerLength!)
     const drawOrder = shown
       .map((entry, i) => ({ entry, slot: laneSlots[i % laneSlots.length], rankIdx: i }))
       .sort((a, b) => a.slot - b.slot);
 
     for (const item of drawOrder) {
       const { entry, slot } = item;
-      const noseX = finishLineX - entry.lengthsBehind * pxPerLength;
-      if (noseX < -60) continue; // 太遠超出鏡頭外
+      const noseX = finishLineX + entry.lengthsBehind * pxPerLength;
+      if (noseX > W + 60) continue; // 太遠超出鏡頭外
       const cy = trackTop + slot * trackH;
       const h = entry.horse;
       const coat = h.coat;
       const silk = h.silk;
 
-      // 讓馬鼻尖端 (+36 * horseScale) 精確落在 noseX 上！
-      const bodyCenterX = noseX - 36 * horseScale;
+      // 水平翻轉朝左後，馬鼻尖端 (-36 * horseScale) 精確落在 noseX 上！
+      const bodyCenterX = noseX + 36 * horseScale;
 
       ctx.save();
       ctx.translate(bodyCenterX, cy);
-      ctx.scale(horseScale, horseScale);
+      ctx.scale(-horseScale, horseScale);
 
       // 地面陰影
       ctx.fillStyle = 'rgba(0,0,0,0.34)';
@@ -2270,16 +2280,20 @@ const HKRaceRenderer = (() => {
       drawLeg(-12, 3, -0.42, -0.68, coat.body);
       drawLeg(15, 3, 0.82, 0.55, coat.body);
 
-      // 鞍布號碼
+      // 鞍布號碼 (局部正向繪製不鏡像)
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(-10, -11, 16, 11);
       ctx.strokeStyle = '#0f172a';
       ctx.lineWidth = 1;
       ctx.strokeRect(-10, -11, 16, 11);
+      ctx.save();
+      ctx.translate(-2, -2.5);
+      ctx.scale(-1, 1);
       ctx.fillStyle = '#0f172a';
       ctx.font = 'bold 9px sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(String(h.number), -2, -2.5);
+      ctx.fillText(String(h.number), 0, 0);
+      ctx.restore();
 
       // 騎師俯身推騎衝線姿態
       ctx.fillStyle = '#f8fafc';
@@ -2331,8 +2345,8 @@ const HKRaceRenderer = (() => {
         ctx.font = 'bold 11px sans-serif';
         const tw = ctx.measureText(tagText).width + 12;
         const tagX = entry.rank === 1
-          ? Math.min(W - tw - 6, finishLineX + 8)
-          : Math.max(8, Math.min(finishLineX - tw - 8, noseX - tw - 6));
+          ? (finishLineX - tw - 8 >= 6 ? finishLineX - tw - 8 : Math.min(W - tw - 6, finishLineX + 8))
+          : Math.min(W - tw - 6, Math.max(finishLineX + 8, noseX + 8));
         const tagY = Math.max(48, cy - 26);
 
         ctx.fillStyle = entry.rank === 1 ? 'rgba(220, 38, 38, 0.92)' : 'rgba(15, 23, 42, 0.88)';

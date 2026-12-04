@@ -8,9 +8,15 @@ const HKCommentary = (() => {
   let enabled = true;
   let voices = [];
   let selectedVoice = null;
+  let selectedVoiceURI = null;
   let isSpeaking = false;
   let lastPriority = 0;
   let lastExcitement = 0;
+  let speakSeq = 0;
+  let pendingSpeakTimer = null;
+  let watchdogTimer = null;
+  let resumeTimer = null;
+  let currentUtter = null; // 強引用防止 Chromium/Edge GC 提前回收導致 onend 永不觸發！
   let onSpeakingChange = () => {};
 
   const supported = typeof window !== 'undefined' && 'speechSynthesis' in window;
@@ -43,8 +49,13 @@ const HKCommentary = (() => {
     const zhList = scored.filter(x => x.score > 0).sort((a, b) => b.score - a.score);
     voices = zhList.length > 0 ? zhList.map(x => x.voice) : all;
 
+    if (selectedVoiceURI) {
+      const liveMatch = voices.find(v => v.voiceURI === selectedVoiceURI || v.name === selectedVoiceURI);
+      if (liveMatch) selectedVoice = liveMatch;
+    }
     if (!selectedVoice && voices.length > 0) {
       selectedVoice = voices[0];
+      selectedVoiceURI = selectedVoice.voiceURI || selectedVoice.name;
     }
     return voices;
   }
@@ -63,13 +74,23 @@ const HKCommentary = (() => {
   }
 
   function getSelectedVoice() {
-    if (!selectedVoice) loadVoices();
-    return selectedVoice;
+    const list = getVoices();
+    if (selectedVoiceURI) {
+      const live = list.find(v => v.voiceURI === selectedVoiceURI || v.name === selectedVoiceURI);
+      if (live) {
+        selectedVoice = live;
+        return live;
+      }
+    }
+    return selectedVoice || list[0] || null;
   }
 
   function setVoiceByURI(uri) {
     const found = getVoices().find(v => v.voiceURI === uri || v.name === uri);
-    if (found) selectedVoice = found;
+    if (found) {
+      selectedVoice = found;
+      selectedVoiceURI = found.voiceURI || found.name;
+    }
   }
 
   function isHKVoice(v) {
@@ -101,14 +122,126 @@ const HKCommentary = (() => {
     }
   }
 
-  function stop() {
-    if (!supported) return;
-    try {
-      window.speechSynthesis.cancel();
-    } catch (_) {}
+  function _clearTimers() {
+    if (pendingSpeakTimer) { clearTimeout(pendingSpeakTimer); pendingSpeakTimer = null; }
+    if (watchdogTimer) { clearTimeout(watchdogTimer); watchdogTimer = null; }
+    if (resumeTimer) { clearInterval(resumeTimer); resumeTimer = null; }
+  }
+
+  function _resetState() {
+    _clearTimers();
+    currentUtter = null;
     lastPriority = 0;
     lastExcitement = 0;
     _setSpeaking(false);
+  }
+
+  function stop() {
+    if (!supported) return;
+    speakSeq++;
+    _resetState();
+    try {
+      window.speechSynthesis.cancel();
+    } catch (_) {}
+  }
+
+  function _isCloudVoice(v) {
+    if (!v) return false;
+    const n = (v.name || '').toLowerCase();
+    return v.localService === false || n.includes('online') || n.includes('natural') || n.includes('google');
+  }
+
+  function _dispatchUtterance(cleanText, priority, excitement, mySeq, retryCount = 0) {
+    if (mySeq !== speakSeq || !enabled || !supported) return;
+    try {
+      const synth = window.speechSynthesis;
+      if (synth.paused) {
+        try { synth.resume(); } catch (_) {}
+      }
+
+      const utter = new SpeechSynthesisUtterance(cleanText);
+      let v = getSelectedVoice();
+      // 若雲端語音連續失敗一次，重試時自動切換至安全本機粵語語音保底不靜音
+      if (retryCount > 0 && _isCloudVoice(v)) {
+        const localFallback = getVoices().find(x => x.localService !== false && isHKVoice(x))
+          || getVoices().find(x => x.localService !== false);
+        if (localFallback) v = localFallback;
+      }
+
+      if (v) {
+        utter.voice = v;
+        utter.lang = v.lang || 'zh-HK';
+      } else {
+        utter.lang = 'zh-HK';
+      }
+
+      // 兼顧激昂評述節奏與雲端語音 (Microsoft Online/Natural、Google 粵語) 參數相容性！
+      const isCloud = _isCloudVoice(v);
+      if (retryCount > 0) {
+        utter.rate = 1.15;
+        utter.pitch = 1.0;
+      } else if (isCloud) {
+        utter.rate = Math.min(1.42, 1.06 + excitement * 0.36);
+        utter.pitch = Math.min(1.16, 1.00 + excitement * 0.16);
+      } else {
+        utter.rate = Math.min(1.48, 1.08 + excitement * 0.40);
+        utter.pitch = Math.min(1.22, 1.00 + excitement * 0.22);
+      }
+      utter.volume = 1.0;
+
+      // 強引用保存 + 序號鎖定，防止 GC 回收或舊句 cancel 回調誤關新句狀態
+      currentUtter = utter;
+      lastPriority = priority;
+      lastExcitement = excitement;
+      _setSpeaking(true);
+
+      // 安全看門狗：若部分瀏覽器/雲端語音播畢漏發 onend，超時後自動釋放狀態，絕不卡死後續旁述！
+      const estMs = Math.max(5200, Math.round((cleanText.length * 360) / utter.rate) + 2800);
+      watchdogTimer = setTimeout(() => {
+        if (mySeq !== speakSeq) return;
+        if (!synth.speaking && !synth.pending) {
+          _resetState();
+        } else {
+          // 若 Chromium 雲端語音卡死在 speaking 狀態逾時，強制復位解鎖後續語句
+          try { synth.cancel(); } catch (_) {}
+          _resetState();
+        }
+      }, estMs);
+
+      // 防止 Chromium 雲端語音朗讀中途自動暫停
+      resumeTimer = setInterval(() => {
+        if (mySeq !== speakSeq) return;
+        try {
+          if (synth.paused) synth.resume();
+        } catch (_) {}
+      }, 3000);
+
+      utter.onstart = () => {
+        if (mySeq !== speakSeq) return;
+        _setSpeaking(true);
+      };
+
+      utter.onend = () => {
+        if (mySeq !== speakSeq) return;
+        _resetState();
+      };
+
+      utter.onerror = (ev) => {
+        if (mySeq !== speakSeq) return;
+        const errCode = ev && ev.error ? String(ev.error) : '';
+        _resetState();
+        // 非主動取消導致的合成失敗 (如部分雲端模型拒收參數/偶發超時)，自動以安全參數重試一次！
+        if (retryCount === 0 && errCode !== 'canceled' && errCode !== 'interrupted') {
+          pendingSpeakTimer = setTimeout(() => {
+            _dispatchUtterance(cleanText, priority, excitement, mySeq, 1);
+          }, 80);
+        }
+      };
+
+      synth.speak(utter);
+    } catch (_) {
+      if (mySeq === speakSeq) _resetState();
+    }
   }
 
   // 朗讀旁述
@@ -119,6 +252,12 @@ const HKCommentary = (() => {
 
     const priority = options.priority ?? 2;
     const excitement = Math.max(0, Math.min(1, options.excitement ?? 0.35));
+    const synth = window.speechSynthesis;
+
+    // 若瀏覽器實際已停止發聲但先前漏發 onend，先自動糾正狀態避免永遠被卡住！
+    if (isSpeaking && !synth.speaking && !synth.pending && !pendingSpeakTimer) {
+      _resetState();
+    }
 
     // 若正在講更高優先級、或同級且新語句未明顯更激昂，不打斷
     if (isSpeaking && priority < 3 && (priority < lastPriority || (priority === lastPriority && excitement <= lastExcitement + 0.08))) {
@@ -134,41 +273,20 @@ const HKCommentary = (() => {
 
     if (!cleanText) return;
 
-    try {
-      if (isSpeaking || priority >= 3) {
-        window.speechSynthesis.cancel();
-      }
-      const utter = new SpeechSynthesisUtterance(cleanText);
-      const v = getSelectedVoice();
-      if (v) {
-        utter.voice = v;
-        utter.lang = v.lang || 'zh-HK';
-      } else {
-        utter.lang = 'zh-HK';
-      }
+    const mySeq = ++speakSeq;
+    _clearTimers();
 
-      // 經典香港評馬人節奏：前段清晰明快，轉彎入直路與最後 200 米明顯加速拉高聲調，臨場感爆棚！
-      utter.rate = 1.08 + excitement * 0.42;   // 1.08x ~ 1.50x
-      utter.pitch = 1.00 + excitement * 0.24;  // 1.00 ~ 1.24
-      utter.volume = 1.0;
-
-      lastPriority = priority;
-      lastExcitement = excitement;
-      utter.onstart = () => _setSpeaking(true);
-      utter.onend = () => {
-        lastPriority = 0;
-        lastExcitement = 0;
-        _setSpeaking(false);
-      };
-      utter.onerror = () => {
-        lastPriority = 0;
-        lastExcitement = 0;
-        _setSpeaking(false);
-      };
-
-      window.speechSynthesis.speak(utter);
-    } catch (_) {
-      _setSpeaking(false);
+    // 關鍵修復：只在真的有語音排隊或播放中才 cancel()，並延遲 70ms 再 speak()！
+    // 徹底根治 Chrome/Edge 雲端語音 (如 Natural/Online/Google 粵語) 同幀 cancel+speak 後永遠靜音的瀏覽器缺陷！
+    const needsCancel = Boolean(isSpeaking || synth.speaking || synth.pending);
+    if (needsCancel) {
+      try { synth.cancel(); } catch (_) {}
+      pendingSpeakTimer = setTimeout(() => {
+        pendingSpeakTimer = null;
+        _dispatchUtterance(cleanText, priority, excitement, mySeq, 0);
+      }, 70);
+    } else {
+      _dispatchUtterance(cleanText, priority, excitement, mySeq, 0);
     }
   }
 

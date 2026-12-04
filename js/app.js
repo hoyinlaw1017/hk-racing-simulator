@@ -346,8 +346,8 @@
         : `
           <li><kbd>Space</kbd> <strong>開閘反應 & 節奏打鞭</strong>：開閘瞬間按下搶先彈出；直路對準黃金區間打鞭發揮最大加速！</li>
           <li><kbd>↑</kbd> <kbd>↓</kbd> 或 <kbd>W</kbd> <kbd>S</kbd> <strong>上下移欄走位</strong>：貼近內欄慳位、或移出外疊避開塞車望空衝刺。</li>
-          <li><kbd>←</kbd> / <kbd>A</kbd> <strong>收韁留力</strong>：早段藏於馬群後方「遮擋」大幅節省體力。</li>
-          <li><kbd>→</kbd> / <kbd>D</kbd> <strong>推騎推進</strong>：穩步催策馬匹加速佔取有利位置。</li>
+          <li><kbd>←</kbd> / <kbd>A</kbd> <strong>推騎推進</strong>：順著香港直播由右向左衝刺方向，積極催策佔取先機。</li>
+          <li><kbd>→</kbd> / <kbd>D</kbd> <strong>收韁留力</strong>：早段藏於馬群後方「遮擋」大幅節省體力。</li>
           <li><kbd>V</kbd> <strong>即時切換視角</strong>：隨時切換至「騎師第一人稱視角」！</li>
         `;
     }
@@ -393,8 +393,8 @@
     } else {
       if (dir === 'top') return 'up';
       if (dir === 'bottom') return 'down';
-      if (dir === 'left') return 'hold';
-      if (dir === 'right') return 'urge';
+      if (dir === 'left') return 'urge';
+      if (dir === 'right') return 'hold';
     }
     return null;
   }
