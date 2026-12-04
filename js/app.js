@@ -1461,8 +1461,13 @@
       roomBettors: mpRoomBettors,
       onCommentary: (msg, meta = {}) => {
         $('live-commentary').textContent = msg;
-        // 下注模式客端已用同種子本地 60fps 運算及自動旁述，只需於騎師模式廣播評述
-        if (isMpHost() && state.mode === 'jockey') HKMultiplayer.hostBroadcastCommentary(msg, meta);
+        // 下注模式客端已用同種子本地 60fps 運算及自動旁述，只需於騎師模式廣播含玩家標記的原始語句供客端各自個人化解析！
+        if (isMpHost() && state.mode === 'jockey') {
+          HKMultiplayer.hostBroadcastCommentary(meta.rawMsg || msg, {
+            priority: meta.priority ?? 2,
+            excitement: meta.excitement ?? 0.5
+          });
+        }
         if (typeof HKCommentary !== 'undefined' && HKCommentary.isEnabled()) {
           HKCommentary.speak(msg, {
             priority: meta.priority ?? 2,
@@ -1530,6 +1535,7 @@
       state.engine = new HKRaceEngine.RaceEngine(state.race, {
         mode: 'betting',
         seed: msg.raceSeed,
+        localPlayerId: myId,
         betHorseNums: betHorseNumsArr,
         roomBettors: mpRoomBettors,
         onCommentary: (cMsg, meta = {}) => {
@@ -1577,8 +1583,9 @@
 
   function _prepareLiveRaceUI(race, betHorseNumsArr, mpContext = null) {
     showView('race');
+    const localViewerId = isMpRoom() ? HKMultiplayer.getMyId() : 'local';
     const introText = typeof HKCommentary !== 'undefined'
-      ? HKCommentary.SCRIPTS.preRaceIntro(race, betHorseNumsArr, mpContext)
+      ? HKCommentary.SCRIPTS.preRaceIntro(race, betHorseNumsArr, mpContext, localViewerId)
       : `${race.venue.name} 第${race.raceNumber}場「${race.name}」(${race.distance}米) 馬匹已入閘！`;
     $('live-commentary').textContent = `🎙️ ${introText}`;
     if (typeof HKCommentary !== 'undefined' && HKCommentary.isEnabled()) {

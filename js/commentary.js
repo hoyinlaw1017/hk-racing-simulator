@@ -264,8 +264,8 @@ const HKCommentary = (() => {
       return;
     }
 
-    // 清理 emoji 與特殊符號，避免語音引擎讀出「火焰」「獎盃」等字眼
-    const cleanText = text
+    // 先確保任何未解析的聯機玩家標記已轉成自然文字，再清理 emoji 與特殊符號，避免語音引擎讀出怪字
+    const cleanText = resolveForViewer(String(text), null)
       .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, '')
       .replace(/[「」『』]/g, '')
       .replace(/\s+/g, ' ')
@@ -290,22 +290,48 @@ const HKCommentary = (() => {
     }
   }
 
-  // ==================== 地道香港廣東話賽馬旁述詞庫 (保留經典激昂評述風格，兼顧多人聯機自然點名) ====================
+  // ==================== 多人聯機「視角個人化」標記解析器 (防暱稱撞字，各玩家各自聽到「由你親自策騎／你嘅座騎」！) ====================
+  function makePlayerToken(kind, id, name) {
+    const safeName = String(name || '玩家').replace(/[|\]]/g, '').trim() || '玩家';
+    const safeId = String(id || '').replace(/[|\]]/g, '').trim();
+    if (!safeId) {
+      if (kind === 'JOCKEY') return `騎師${safeName}策騎`;
+      if (kind === 'MOUNT') return `${safeName}隻`;
+      if (kind === 'RIDE') return `${safeName}騎`;
+      return safeName;
+    }
+    return `[[${kind}:${safeId}|${safeName}]]`;
+  }
+
+  function resolveForViewer(text, localPlayerId = null) {
+    if (!text || typeof text !== 'string' || !text.includes('[[')) return text;
+    return text.replace(/\[\[(JOCKEY|MOUNT|RIDE|PLAYER):([^|\]]+)\|([^\]]+)\]\]/g, (_, kind, pid, name) => {
+      const isMe = Boolean(localPlayerId && pid === localPlayerId);
+      if (kind === 'JOCKEY') return isMe ? '由你親自策騎' : `騎師${name}策騎`;
+      if (kind === 'MOUNT') return isMe ? '你嘅座騎' : `${name}隻`;
+      if (kind === 'RIDE') return isMe ? '你騎' : `${name}騎`;
+      return isMe ? '你' : name;
+    });
+  }
+
+  // ==================== 地道香港廣東話賽馬旁述詞庫 (保留經典激昂評述風格，兼顧多人聯機各玩家個人化稱呼) ====================
   const SCRIPTS = {
-    preRaceIntro(race, backedNums = [], mpContext = null) {
+    preRaceIntro(race, backedNums = [], mpContext = null, localPlayerId = null) {
       const fav = race.horses.find(h => h.isFavourite) || race.horses[0];
       let extra = `大熱門係${fav.number}號${fav.name}，獨贏${HKData.formatOddsStr(fav.winOdds)}倍。`;
 
       if (mpContext && mpContext.mode === 'jockey' && Array.isArray(mpContext.humanPlayers) && mpContext.humanPlayers.length > 1) {
         const list = mpContext.humanPlayers.slice(0, 4).map(hp => {
           const h = race.horses.find(x => x.number === hp.horseNum);
-          return `${hp.name}騎${hp.horseNum}號${h ? h.name : ''}`;
+          const rideTag = makePlayerToken('RIDE', hp.id, hp.name);
+          return `${rideTag}${hp.horseNum}號${h ? h.name : ''}`;
         }).join('、');
         extra = `今場由${list}同場較量！`;
       } else if (mpContext && mpContext.mode === 'betting' && Array.isArray(mpContext.roomBettors) && mpContext.roomBettors.length > 0) {
         const calls = mpContext.roomBettors.slice(0, 4).map(b => {
           const h = race.horses.find(x => x.number === b.horseNums[0]);
-          return h ? `${b.name}睇好${h.number}號${h.name}` : null;
+          const pTag = makePlayerToken('PLAYER', b.id, b.name);
+          return h ? `${pTag}睇好${h.number}號${h.name}` : null;
         }).filter(Boolean);
         if (calls.length > 0) extra = `${calls.join('，')}！`;
       } else {
@@ -318,12 +344,22 @@ const HKCommentary = (() => {
           extra = `各位馬迷留意你心水捧場嘅${names}！`;
         }
       }
-      return `歡迎收睇${race.venue.shortName}第${race.raceNumber}場，${race.name}，途程${race.distance}米，場地${race.going.name}。${extra}所有馬匹已經入閘，準備開跑！`;
+      return resolveForViewer(
+        `歡迎收睇${race.venue.shortName}第${race.raceNumber}場，${race.name}，途程${race.distance}米，場地${race.going.name}。${extra}所有馬匹已經入閘，準備開跑！`,
+        localPlayerId
+      );
     },
 
-    gateOpen(l1, l2, l1HumanName = null, l2HumanName = null) {
-      const tag1 = l1HumanName ? `${l1HumanName}隻${l1.number}號${l1.name}` : `${l1.number}號${l1.name}`;
-      const tag2 = l2HumanName ? `${l2HumanName}隻${l2.number}號${l2.name}` : `${l2.number}號${l2.name}`;
+    gateOpen(l1, l2, l1Human = null, l2Human = null) {
+      const fmtHumanTag = (horse, hu) => {
+        if (!hu) return `${horse.number}號${horse.name}`;
+        const prefix = (typeof hu === 'object' && hu.id)
+          ? makePlayerToken('MOUNT', hu.id, hu.name)
+          : `${hu}隻`;
+        return `${prefix}${horse.number}號${horse.name}`;
+      };
+      const tag1 = fmtHumanTag(l1, l1Human);
+      const tag2 = fmtHumanTag(l2, l2Human);
       const phrases = [
         `閘門打開！出閘最醒目係${tag1}，即刻搶先彈出領放！緊隨其後係${tag2}！`,
         `開閘啦！${tag1}反應神速率先帶出，${tag2}拍住第二位！`
@@ -331,7 +367,7 @@ const HKCommentary = (() => {
       return phrases[Math.floor(Math.random() * phrases.length)];
     },
 
-    // 中段即時報馬位（自然地道粵語點名玩家座騎／心水馬，絕不生硬！）
+    // 中段即時報馬位（自然地道粵語點名玩家座騎／心水馬，各玩家於自己裝置聽到「你嘅座騎」！）
     midCall(sorted, distLeft, highlightRunner = null, mpRunners = null) {
       const l1 = sorted[0].horse;
       const l2 = sorted[1].horse;
@@ -347,9 +383,10 @@ const HKCommentary = (() => {
         const statusParts = mpRunners.slice(0, 3).map(item => {
           const r = item.runner;
           const h = r.horse;
-          if (r.rank <= 3) return `${item.label}隻${h.number}號${h.name}走勢好靚咬住前列`;
-          if (r.rank <= 6) return `${item.label}隻${h.number}號留守第${r.rank}位等位發力`;
-          return `${item.label}隻${h.number}號留後慳力準備後上`;
+          const prefix = item.id ? makePlayerToken('MOUNT', item.id, item.label) : `${item.label}隻`;
+          if (r.rank <= 3) return `${prefix}${h.number}號${h.name}走勢好靚咬住前列`;
+          if (r.rank <= 6) return `${prefix}${h.number}號留守第${r.rank}位等位發力`;
+          return `${prefix}${h.number}號留後慳力準備後上`;
         });
         line += `${statusParts.join('，')}！`;
       } else if (highlightRunner && highlightRunner.rank > 3) {
@@ -374,9 +411,10 @@ const HKCommentary = (() => {
       if (mpRunners && mpRunners.length > 0) {
         const movers = mpRunners.slice(0, 2).map(item => {
           const r = item.runner;
+          const prefix = item.id ? makePlayerToken('MOUNT', item.id, item.label) : `${item.label}隻`;
           return r.rank <= 4
-            ? `${item.label}隻${r.horse.number}號${r.horse.name}直路加速猛撲`
-            : `${item.label}隻${r.horse.number}號由後追上`;
+            ? `${prefix}${r.horse.number}號${r.horse.name}直路加速猛撲`
+            : `${prefix}${r.horse.number}號由後追上`;
         });
         line += `${movers.join('，')}！`;
       } else if (highlightRunner && highlightRunner.rank <= 6) {
@@ -398,7 +436,10 @@ const HKCommentary = (() => {
           .filter(item => item.runner.rank <= 4 && item.runner.horse.number !== l1.number)
           .slice(0, 2);
         if (charging.length > 0) {
-          line += charging.map(item => `${item.label}隻${item.runner.horse.number}號從後如箭殺上`).join('，') + '！';
+          line += charging.map(item => {
+            const prefix = item.id ? makePlayerToken('MOUNT', item.id, item.label) : `${item.label}隻`;
+            return `${prefix}${item.runner.horse.number}號從後如箭殺上`;
+          }).join('，') + '！';
         }
       } else if (highlightRunner && highlightRunner.rank <= 4 && highlightRunner.horse.number !== l1.number && highlightRunner.horse.number !== l2.number) {
         line += `${highlightRunner.horse.number}號${highlightRunner.horse.name}從後如箭殺上！`;
@@ -410,12 +451,18 @@ const HKCommentary = (() => {
       return `終點影相呀！${l1.number}號${l1.name}同${l2.number}號${l2.name}幾乎同時衝過終點線，影相判決勝負呀！`;
     },
 
-    winnerCall(winner, marginStr, isPlayerWin = false, winnerHumanName = null, winnerBackerNames = null) {
-      const jockeyStr = winnerHumanName
-        ? `騎師${winnerHumanName}策騎`
-        : (isPlayerWin ? '由你親自策騎' : `騎師${winner.jockey.name}`);
-      const backerTail = Array.isArray(winnerBackerNames) && winnerBackerNames.length > 0
-        ? `恭喜${winnerBackerNames.join('、')}買中頭馬！`
+    winnerCall(winner, marginStr, isPlayerWin = false, winnerHuman = null, winnerBackers = null) {
+      let jockeyStr;
+      if (winnerHuman && typeof winnerHuman === 'object' && winnerHuman.id) {
+        // 聯機騎師奪冠：冠軍本人聽到「由你親自策騎」，其餘玩家聽到「騎師XXX策騎」！
+        jockeyStr = makePlayerToken('JOCKEY', winnerHuman.id, winnerHuman.name);
+      } else if (winnerHuman) {
+        jockeyStr = `騎師${winnerHuman}策騎`;
+      } else {
+        jockeyStr = isPlayerWin ? '由你親自策騎' : `騎師${winner.jockey.name}`;
+      }
+      const backerTail = Array.isArray(winnerBackers) && winnerBackers.length > 0
+        ? `恭喜${winnerBackers.map(b => (b && typeof b === 'object' && b.id ? makePlayerToken('PLAYER', b.id, b.name) : b)).join('、')}買中頭馬！`
         : '';
       return `過終點啦！冠軍係${winner.number}號${winner.name}，${jockeyStr}，以${marginStr}勝出呢場賽事！${backerTail}`;
     },
@@ -440,6 +487,7 @@ const HKCommentary = (() => {
     setSpeakingCallback,
     speak,
     stop,
+    resolveForViewer,
     SCRIPTS
   };
 })();

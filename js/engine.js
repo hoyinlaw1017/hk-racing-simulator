@@ -148,16 +148,19 @@ const HKRaceEngine = (() => {
       }
     }
 
-    _emitCommentary(msg, meta = {}) {
+    _emitCommentary(rawMsg, meta = {}) {
+      const localMsg = (typeof HKCommentary !== 'undefined' && typeof HKCommentary.resolveForViewer === 'function')
+        ? HKCommentary.resolveForViewer(rawMsg, this.localPlayerId)
+        : rawMsg;
       if (this.replayEvents) {
         this.replayEvents.push({
           t: Math.round(this.raceClockSec * 100) / 100,
-          msg,
+          msg: localMsg,
           priority: meta.priority ?? 2,
           excitement: meta.excitement ?? 0.5
         });
       }
-      this.onCommentary(msg, meta);
+      this.onCommentary(localMsg, { ...meta, rawMsg });
     }
 
     _recordReplayFrame(force = false) {
@@ -756,8 +759,8 @@ const HKRaceEngine = (() => {
         ? HKCommentary.SCRIPTS.gateOpen(
             outSorted[0].horse,
             outSorted[1].horse,
-            isMpJockey ? outSorted[0].humanPlayerName : null,
-            isMpJockey ? outSorted[1].humanPlayerName : null
+            isMpJockey && outSorted[0].humanPlayerId ? { id: outSorted[0].humanPlayerId, name: outSorted[0].humanPlayerName } : null,
+            isMpJockey && outSorted[1].humanPlayerId ? { id: outSorted[1].humanPlayerId, name: outSorted[1].humanPlayerName } : null
           )
         : HKData.COMMENTARY.gateOpen(outSorted[0].horse);
       this._emitCommentary(`🔔 ${gateMsg}`, { priority: 3, excitement: 0.55 });
@@ -945,12 +948,12 @@ const HKRaceEngine = (() => {
       return sorted.find(r => r.isBacked) || null;
     }
 
-    // 取得聯機房內所有玩家的重點馬匹清單 (供旁述逐一點名每位玩家，不再偏心房主！)
+    // 取得聯機房內所有玩家的重點馬匹清單 (附帶 playerId，讓每位玩家各自聽到「你嘅座騎」及隊友名字！)
     _getMultiplayerCommentaryRunners(sorted) {
       if (this.mode === 'jockey' && this.humanPlayers.length > 1) {
         return sorted
           .filter(r => r.humanPlayerId)
-          .map(r => ({ label: r.humanPlayerName, runner: r }));
+          .map(r => ({ id: r.humanPlayerId, label: r.humanPlayerName, runner: r }));
       }
       if (this.mode === 'betting' && this.roomBettors.length > 0) {
         const list = [];
@@ -958,7 +961,7 @@ const HKRaceEngine = (() => {
           if (!bettor.horseNums || bettor.horseNums.length === 0) continue;
           const set = new Set(bettor.horseNums);
           const best = sorted.find(r => set.has(r.horse.number));
-          if (best) list.push({ label: bettor.name, runner: best });
+          if (best) list.push({ id: bettor.id || null, label: bettor.name, runner: best });
         }
         return list.length > 0 ? list.sort((a, b) => a.runner.rank - b.runner.rank) : null;
       }
@@ -1046,18 +1049,21 @@ const HKRaceEngine = (() => {
       }
 
       const isMultiJockey = this.mode === 'jockey' && this.humanPlayers.length > 1;
-      const winnerBackerNames = (this.mode === 'betting' && this.roomBettors.length > 0)
+      const winnerBackers = (this.mode === 'betting' && this.roomBettors.length > 0)
         ? this.roomBettors
             .filter(b => Array.isArray(b.horseNums) && b.horseNums.includes(winner.horse.number))
-            .map(b => b.name)
+            .map(b => ({ id: b.id || null, name: b.name }))
+        : null;
+      const winnerHuman = isMultiJockey && winner.humanPlayerId
+        ? { id: winner.humanPlayerId, name: winner.humanPlayerName }
         : null;
       const winMsg = typeof HKCommentary !== 'undefined'
         ? HKCommentary.SCRIPTS.winnerCall(
             winner.horse,
             marginWin,
             !isMultiJockey && winner.isPlayer,
-            isMultiJockey ? winner.humanPlayerName : null,
-            winnerBackerNames
+            winnerHuman,
+            winnerBackers
           )
         : HKData.COMMENTARY.winner(winner.horse, marginWin);
       this._emitCommentary(`🏆 ${winMsg}`, { priority: 3, excitement: 0.98 });

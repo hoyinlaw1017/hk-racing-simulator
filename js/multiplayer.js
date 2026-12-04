@@ -704,8 +704,11 @@ const HKMultiplayer = (() => {
         } else if (msg.type === 'race_clock') {
           callbacks.onRaceClock(msg.t);
         } else if (msg.type === 'race_commentary') {
-          if (remoteProxy) remoteProxy.recordCommentary(msg.msg, msg.meta);
-          callbacks.onRaceCommentary(msg.msg, msg.meta);
+          const resolvedMsg = (typeof HKCommentary !== 'undefined' && typeof HKCommentary.resolveForViewer === 'function')
+            ? HKCommentary.resolveForViewer(msg.msg, myId)
+            : msg.msg;
+          if (remoteProxy) remoteProxy.recordCommentary(resolvedMsg, msg.meta);
+          callbacks.onRaceCommentary(resolvedMsg, msg.meta);
         } else if (msg.type === 'race_feedback') {
           callbacks.onRaceFeedback(msg.category, msg.ev);
         } else if (msg.type === 'race_finish') {
