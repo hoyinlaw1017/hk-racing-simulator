@@ -10,8 +10,13 @@ const HKRaceRenderer = (() => {
     constructor(canvas) {
       this.canvas = canvas;
       this.ctx = canvas.getContext('2d');
-      this.cameraX = 0; // 畫面左側對應的賽道距離 (米)
+      this.cameraX = 0; // 畫面基準對應的賽道距離 (米)
       this.viewMode = 'side'; // 'side' | 'fpv' (騎師第一人稱視角)
+      this.sideCamYOffset = 0;
+      this.lastSideIsHomeCam = null;
+      this.camCutFlashTimer = 0;
+      this.camCutLabel = '';
+      this.sideOrientation = { dir: -1, innerAtTop: true, isHomeCam: true, stageTag: '最後直路' };
       this.fpvRoll = 0;
       this.fpvCurve = 0;
       this.fpvGateOpenAnim = 0;
@@ -38,6 +43,91 @@ const HKRaceRenderer = (() => {
 
     getViewMode() {
       return this.viewMode;
+    }
+
+    getSideViewOrientation() {
+      return this.sideOrientation;
+    }
+
+    // 依焦點馬匹位置決定真實香港電視直播鏡頭：對面直路(左→右，內欄在下) vs 最後直路(右→左，內欄在上)
+    _getSideCameraState(race, focusX) {
+      const p = this._getTrackProfile(race.venue, race.distance);
+      const rem = Math.max(0, race.distance - focusX);
+      const s = ((rem % p.lapLen) + p.lapLen) % p.lapLen;
+      const s1 = p.straightLen;
+      const s2 = s1 + p.homeBendLen;
+      const s3 = s2 + p.backStraightLen;
+      const sHomeApex = s1 + p.homeBendLen * 0.5;
+      const sFirstApex = s3 + p.firstBendLen * 0.5;
+
+      const isHomeCam = p.isStraight || rem <= 0 || s <= sHomeApex || s > sFirstApex;
+      const dir = isHomeCam ? -1 : 1; // -1 = 右→左 (最後直路), +1 = 左→右 (對面直路)
+      const innerAtTop = isHomeCam;   // 最後直路內欄在上方(靠內場)；對面直路內欄在下方(靠內場)
+
+      let stageTag = '最後直路';
+      let inBend = false;
+      if (p.isStraight) {
+        stageTag = '⚡ 千米直路賽';
+      } else if (rem <= 0) {
+        stageTag = '🏁 衝過終點';
+      } else if (isHomeCam) {
+        if (s <= s1) stageTag = rem > p.lapLen ? '🏇 經看台前直路' : '🔥 最後直路';
+        else if (s <= sHomeApex) { stageTag = '🔄 轉出最後大彎'; inBend = true; }
+        else { stageTag = '🔄 轉入首彎'; inBend = true; }
+      } else {
+        if (s <= s2) { stageTag = '🔄 轉入最後大彎'; inBend = true; }
+        else if (s <= s3) stageTag = '🏇 對面直路';
+        else { stageTag = '🔄 轉出首彎'; inBend = true; }
+      }
+
+      return { dir, innerAtTop, isHomeCam, inBend, stageTag, profile: p, s1, s2, s3, sHomeApex, sFirstApex };
+    }
+
+    _sideWorldToScreenX(wx, W, dir) {
+      return dir > 0
+        ? (wx - this.cameraX) * PIXELS_PER_METER
+        : W - (wx - this.cameraX) * PIXELS_PER_METER;
+    }
+
+    _sideScreenToWorldX(sx, W, dir) {
+      return dir > 0
+        ? this.cameraX + sx / PIXELS_PER_METER
+        : this.cameraX + (W - sx) / PIXELS_PER_METER;
+    }
+
+    // 計算橫向視角於任意世界距離 wx 的真實彎道弧線垂直偏移 (像素)
+    // 最後直路鏡頭(內欄在上)：彎道向上方內場彎曲 (dy <= 0)；對面直路鏡頭(內欄在下)：彎道向下方內場彎曲 (dy >= 0)！
+    _sideBendOffsetY(wx, race, camState, H) {
+      const p = camState.profile;
+      if (p.isStraight) return 0;
+      const remW = race.distance - wx;
+      if (remW <= 0) return 0; // 過終點後直路收韁保持平直
+
+      const sw = ((remW % p.lapLen) + p.lapLen) % p.lapLen;
+      const { s1, s2, s3 } = camState;
+      const amp = Math.min(72, H * 0.18);
+
+      if (camState.isHomeCam) {
+        if (sw > s1 && sw <= s2) {
+          const u = Math.min(1.25, (sw - s1) / Math.max(1, p.homeBendLen * 0.5));
+          return -amp * u * u;
+        }
+        if (sw > s3) {
+          const u = Math.min(1.25, (p.lapLen - sw) / Math.max(1, p.firstBendLen * 0.5));
+          return -amp * u * u;
+        }
+        return 0;
+      } else {
+        if (sw > s1 && sw <= s2) {
+          const u = Math.min(1.25, (s2 - sw) / Math.max(1, p.homeBendLen * 0.5));
+          return amp * u * u;
+        }
+        if (sw > s3) {
+          const u = Math.min(1.25, (sw - s3) / Math.max(1, p.firstBendLen * 0.5));
+          return amp * u * u;
+        }
+        return 0;
+      }
     }
 
     _generateSkyline() {
@@ -106,60 +196,94 @@ const HKRaceRenderer = (() => {
       if (!focusRunner) focusRunner = engine.getLeader();
       if (!focusRunner) return;
 
-      const focusScreenRatio = (engine.mode === 'jockey' && !engine.isReplay) ? 0.38 : 0.56;
+      // 依焦點馬匹於真實環形跑道上的位置決定直播鏡頭方向、彎道弧線與內外欄朝向！
+      const camState = this._getSideCameraState(race, focusRunner.x);
+      this.sideOrientation = {
+        dir: camState.dir,
+        innerAtTop: camState.innerAtTop,
+        isHomeCam: camState.isHomeCam,
+        stageTag: camState.stageTag
+      };
+
+      // 彎道頂點自然切換直播機位（由對面直路鏡頭切換至最後直路鏡頭，附帶 0.32s 電視轉場提示）
+      if (engine.phase === 'countdown') {
+        this.lastSideIsHomeCam = camState.isHomeCam;
+        this.camCutFlashTimer = 0;
+      } else if (this.lastSideIsHomeCam !== null && this.lastSideIsHomeCam !== camState.isHomeCam) {
+        this.lastSideIsHomeCam = camState.isHomeCam;
+        this.camCutFlashTimer = 0.36;
+        this.camCutLabel = camState.isHomeCam ? '📺 切換最後直路鏡頭（右 → 左）' : '📺 切換對面直路鏡頭（左 → 右）';
+        this._snapCamera = true;
+      } else if (this.lastSideIsHomeCam === null) {
+        this.lastSideIsHomeCam = camState.isHomeCam;
+      }
+      if (this.camCutFlashTimer > 0) {
+        this.camCutFlashTimer = Math.max(0, this.camCutFlashTimer - 0.016);
+      }
+
+      const focusScreenRatio = (engine.mode === 'jockey' && !engine.isReplay) ? 0.38 : 0.52;
       const targetCamX = Math.max(-14, focusRunner.x - (W * focusScreenRatio) / PIXELS_PER_METER);
       if (engine.phase === 'countdown') {
         this.cameraX = -10;
+        this.sideCamYOffset = 0;
       } else if (this._snapCamera || !Number.isFinite(this.cameraX)) {
         this.cameraX = targetCamX;
+        this.sideCamYOffset = -this._sideBendOffsetY(focusRunner.x, race, camState, H) * 0.62;
         this._snapCamera = false;
       } else {
         this.cameraX += (targetCamX - this.cameraX) * 0.14;
+        const targetYOff = -this._sideBendOffsetY(focusRunner.x, race, camState, H) * 0.62;
+        this.sideCamYOffset += (targetYOff - this.sideCamYOffset) * 0.12;
       }
 
-      // 跑道垂直區域幾何
-      const skyBottom = Math.round(H * 0.36);
+      // 跑道基準垂直區域幾何
+      const skyBottom = Math.round(H * 0.35);
       const trackTop = skyBottom + 18;
-      const trackBottom = H - 24;
+      const trackBottom = H - 26;
       const trackH = trackBottom - trackTop;
 
-      // 1. 天空與香港地平線背景
-      this._drawBackground(ctx, W, H, skyBottom, venue, engine);
+      // 1. 天空與香港地平線背景 (對面直路看遠山高樓，最後直路看經典看台與大螢幕！)
+      this._drawBackground(ctx, W, H, skyBottom, venue, engine, camState);
 
-      // 2. 跑道地面 (草地條紋 / 泥地紋理)
-      this._drawTrackSurface(ctx, W, trackTop, trackBottom, venue, race);
+      // 2. 真實彎曲跑道地面 + 內場草坪/外圍分色 + 彎曲剪草紋與 7 條虛線走線
+      this._drawTrackSurface(ctx, W, H, trackTop, trackBottom, venue, race, camState);
 
-      // 3. 距離柱、彎道標記、起點閘廂與終點線
-      this._drawTrackMarkers(ctx, W, trackTop, trackBottom, race, engine);
+      // 3. 彎道跟隨距離柱、起點閘廂與終點線
+      this._drawTrackMarkers(ctx, W, H, trackTop, trackBottom, race, engine, camState);
 
-      // 4. 內欄 (上緣白色護欄)
-      this._drawRail(ctx, W, trackTop - 5, true, venue.isNight);
+      // 4. 上緣護欄 (最後直路 = 白色內欄；對面直路 = 深藍金邊外欄)
+      this._drawCurvedRail(ctx, W, H, trackTop, true, camState.innerAtTop, race, camState, venue);
 
       // 5. 粒子 (草碎/泥塵/衝刺金光)
-      this._drawParticles(ctx, trackTop, trackH, engine.particles);
+      this._drawParticles(ctx, W, H, trackTop, trackH, engine.particles, race, camState);
 
-      // 6. 依跑道深度 (lane 由小到大) 排序繪製馬匹，營造真實 2.5D 遮擋立體感
-      const drawOrder = [...engine.runners].sort((a, b) => a.lane - b.lane);
+      // 6. 依畫面由上至下深度排序繪製馬匹，營造真實 2.5D 遮擋立體感 (兼容雙向直路!)
+      const drawOrder = [...engine.runners].sort((a, b) =>
+        camState.innerAtTop ? (a.lane - b.lane) : (b.lane - a.lane)
+      );
       for (const r of drawOrder) {
-        this._drawHorseAndJockey(ctx, r, trackTop, trackH, venue.isNight, engine);
+        this._drawHorseAndJockey(ctx, W, H, r, trackTop, trackH, venue.isNight, engine, race, camState);
       }
 
-      // 7. 外欄 (下緣白色護欄)
-      this._drawRail(ctx, W, trackBottom + 2, false, venue.isNight);
+      // 7. 下緣護欄 (最後直路 = 深藍金邊外欄；對面直路 = 白色內欄)
+      this._drawCurvedRail(ctx, W, H, trackBottom, false, !camState.innerAtTop, race, camState, venue);
 
-      // 8. 迷你全程進度地圖
+      // 8. 機位切換柔焦過渡 + 鏡頭與內外欄識別標籤
+      this._drawSideCameraBadge(ctx, W, H, camState, engine);
+
+      // 9. 右上角真實馬場環形跑道小地圖
       this._drawMiniMap(ctx, W, engine);
 
-      // 9. 終點影相慢動作濾鏡與紅線特效
+      // 10. 終點影相慢動作濾鏡與紅線特效
       if (engine.phase === 'photo_slowmo') {
         this._drawPhotoFinishEffect(ctx, W, H);
       }
 
-      // 10. 開閘倒數大字覆蓋層
+      // 11. 開閘倒數大字覆蓋層
       if (engine.phase === 'countdown') {
         this._drawCountdownOverlay(ctx, W, H, engine);
       }
-      // 11. 重播電視台浮水印 (橫向第三人稱重播模式)
+      // 12. 重播電視台浮水印 (橫向第三人稱重播模式)
       if (engine.isReplay) {
         this._drawReplayWatermark(ctx, W, '📺 電視橫向第三人稱重播', engine);
       }
@@ -1119,8 +1243,10 @@ const HKRaceRenderer = (() => {
       ctx.restore();
     }
 
-    _drawBackground(ctx, W, H, skyBottom, venue, engine) {
+    _drawBackground(ctx, W, H, skyBottom, venue, engine, camState) {
       const camPx = this.cameraX * PIXELS_PER_METER;
+      const scrollSign = camState && camState.dir > 0 ? -1 : 1; // 左→右跑時背景左捲，右→左跑時背景右捲
+      const isHomeCam = !camState || camState.isHomeCam;
 
       // 天空漸層
       const skyGrad = ctx.createLinearGradient(0, 0, 0, skyBottom);
@@ -1138,11 +1264,10 @@ const HKRaceRenderer = (() => {
         skyGrad.addColorStop(1, '#a9d6f0');
       }
       ctx.fillStyle = skyGrad;
-      ctx.fillRect(0, 0, W, skyBottom + 20);
+      ctx.fillRect(0, 0, W, H);
 
       // 跑馬地夜賽：繁星 + 銅鑼灣摩天大樓天際線
       if (venue.isNight) {
-        // 星星
         for (const s of this.stars) {
           const alpha = 0.4 + 0.5 * Math.sin(engine.elapsedReal * 2 + s.twinkle);
           ctx.fillStyle = `rgba(255,255,240,${alpha.toFixed(2)})`;
@@ -1150,16 +1275,16 @@ const HKRaceRenderer = (() => {
           ctx.arc(s.x * W, s.y * skyBottom, s.r, 0, Math.PI * 2);
           ctx.fill();
         }
-        // 高樓剪影 (慢速視差：馬匹由右向左衝刺，背景向左→右移動！)
-        const parallaxX = ((camPx * 0.12) % this.skylineBuildings.totalWidth + this.skylineBuildings.totalWidth) % this.skylineBuildings.totalWidth;
+        const tw = this.skylineBuildings.totalWidth;
+        const parallaxX = ((scrollSign * camPx * 0.12) % tw + tw) % tw;
         for (let repeat = -1; repeat <= 1; repeat++) {
-          const baseOffset = parallaxX + repeat * this.skylineBuildings.totalWidth;
+          const baseOffset = parallaxX + repeat * tw;
           for (const b of this.skylineBuildings.list) {
             const bx = baseOffset + b.x;
             if (bx + b.w < -20 || bx > W + 20) continue;
             const by = skyBottom - b.h;
             ctx.fillStyle = '#0d1526';
-            ctx.fillRect(bx, by, b.w, b.h + 10);
+            ctx.fillRect(bx, by, b.w, b.h + 18);
             ctx.strokeStyle = 'rgba(99, 136, 196, 0.2)';
             ctx.strokeRect(bx, by, b.w, b.h);
             if (b.hasSpire) {
@@ -1176,60 +1301,73 @@ const HKRaceRenderer = (() => {
         // 沙田日賽：遠方獅子山/八仙嶺山巒
         ctx.fillStyle = venue.surface === 'dirt' ? '#586d63' : '#3d725b';
         ctx.beginPath();
-        ctx.moveTo(0, skyBottom + 10);
-        const mountainShift = camPx * 0.06;
+        ctx.moveTo(0, skyBottom + 16);
+        const mountainShift = scrollSign * camPx * 0.06;
         for (let x = 0; x <= W + 40; x += 40) {
           const worldX = x - mountainShift;
           const ridge = Math.sin(worldX * 0.004) * 32 + Math.cos(worldX * 0.011) * 16 + 44;
           ctx.lineTo(x, skyBottom - ridge);
         }
-        ctx.lineTo(W, skyBottom + 10);
+        ctx.lineTo(W, skyBottom + 16);
         ctx.closePath();
         ctx.fill();
       }
 
-      // 經典馬場看台與馬會大螢幕 (中速視差)
-      const standUnit = 420;
-      const standOffset = ((camPx * 0.35) % standUnit + standUnit) % standUnit;
-      for (let sx = standOffset - standUnit; sx < W + standUnit; sx += standUnit) {
-        // 看台主體
-        ctx.fillStyle = venue.isNight ? '#192638' : '#e2e8f0';
-        ctx.fillRect(sx + 10, skyBottom - 44, 290, 56);
-        // 馬會經典深綠屋頂
-        ctx.fillStyle = '#0c4a38';
-        ctx.fillRect(sx + 2, skyBottom - 54, 306, 12);
+      if (isHomeCam) {
+        // 最後直路鏡頭：顯示內場巨型鑽石大螢幕 (Diamond Vision) 與對岸沙田／跑馬地看台地標
+        const standUnit = 420;
+        const standOffset = ((scrollSign * camPx * 0.32) % standUnit + standUnit) % standUnit;
+        for (let sx = standOffset - standUnit; sx < W + standUnit; sx += standUnit) {
+          ctx.fillStyle = venue.isNight ? '#192638' : '#e2e8f0';
+          ctx.fillRect(sx + 10, skyBottom - 44, 285, 58);
+          ctx.fillStyle = '#0c4a38';
+          ctx.fillRect(sx + 2, skyBottom - 54, 301, 12);
+          ctx.fillStyle = '#d4af37';
+          ctx.fillRect(sx + 2, skyBottom - 43, 301, 3);
+          ctx.fillStyle = venue.isNight ? 'rgba(254, 240, 138, 0.25)' : 'rgba(15, 23, 42, 0.22)';
+          ctx.fillRect(sx + 20, skyBottom - 34, 265, 16);
+          ctx.fillStyle = '#0f172a';
+          ctx.fillRect(sx + 320, skyBottom - 52, 84, 46);
+          ctx.strokeStyle = '#d4af37';
+          ctx.lineWidth = 2;
+          ctx.strokeRect(sx + 320, skyBottom - 52, 84, 46);
+          ctx.fillStyle = '#10b981';
+          ctx.font = 'bold 10px sans-serif';
+          ctx.fillText('HKJC LIVE', sx + 332, skyBottom - 33);
+          ctx.fillStyle = '#fbbf24';
+          ctx.font = 'bold 11px monospace';
+          ctx.fillText(`R${engine.race.raceNumber} ${engine.race.distance}M`, sx + 328, skyBottom - 18);
+        }
+      } else {
+        // 對面直路鏡頭：對面外圍樹林、練馬場馬房與城門河／黃泥涌景觀（一眼即分對面直路 vs 最後直路！）
+        const treeUnit = 95;
+        const treeOff = ((scrollSign * camPx * 0.28) % treeUnit + treeUnit) % treeUnit;
+        for (let tx = treeOff - treeUnit; tx < W + treeUnit; tx += treeUnit) {
+          ctx.fillStyle = venue.isNight ? '#0c2c20' : '#1f5f3c';
+          ctx.beginPath();
+          ctx.arc(tx + 24, skyBottom - 10, 24, Math.PI, 0);
+          ctx.arc(tx + 54, skyBottom - 14, 28, Math.PI, 0);
+          ctx.arc(tx + 80, skyBottom - 8, 20, Math.PI, 0);
+          ctx.fill();
+        }
+        // 低矮外欄看板
+        ctx.fillStyle = venue.isNight ? '#112236' : '#1e3a5f';
+        ctx.fillRect(0, skyBottom - 6, W, 14);
         ctx.fillStyle = '#d4af37';
-        ctx.fillRect(sx + 2, skyBottom - 43, 306, 3);
-        // 看台玻璃層 / 觀眾點陣
-        ctx.fillStyle = venue.isNight ? 'rgba(254, 240, 138, 0.25)' : 'rgba(15, 23, 42, 0.22)';
-        ctx.fillRect(sx + 20, skyBottom - 34, 270, 16);
-        // 巨型鑽石大螢幕 (Diamond Vision)
-        ctx.fillStyle = '#0f172a';
-        ctx.fillRect(sx + 324, skyBottom - 52, 82, 46);
-        ctx.strokeStyle = '#d4af37';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(sx + 324, skyBottom - 52, 82, 46);
-        ctx.fillStyle = '#10b981';
-        ctx.font = 'bold 10px sans-serif';
-        ctx.fillText('HKJC LIVE', sx + 336, skyBottom - 33);
-        ctx.fillStyle = '#fbbf24';
-        ctx.font = 'bold 11px monospace';
-        ctx.fillText(`R${engine.race.raceNumber} ${engine.race.distance}M`, sx + 332, skyBottom - 18);
+        ctx.fillRect(0, skyBottom - 6, W, 2);
       }
 
       // 跑馬地夜賽：大型射燈柱與光暈
       if (venue.isNight) {
         const lightSpacing = 280;
-        const lOff = ((camPx * 0.5) % lightSpacing + lightSpacing) % lightSpacing;
+        const lOff = ((scrollSign * camPx * 0.5) % lightSpacing + lightSpacing) % lightSpacing;
         for (let lx = lOff - lightSpacing; lx < W + lightSpacing; lx += lightSpacing) {
           ctx.fillStyle = '#334155';
           ctx.fillRect(lx, skyBottom - 105, 5, 118);
-          // 燈陣
           ctx.fillStyle = '#fef9c3';
           ctx.fillRect(lx - 10, skyBottom - 110, 25, 9);
-          // 柔和射燈光束
           const cone = ctx.createRadialGradient(lx + 2, skyBottom - 106, 4, lx + 2, skyBottom + 40, 140);
-          cone.addColorStop(0, 'rgba(254, 249, 195, 0.35)');
+          cone.addColorStop(0, 'rgba(254, 249, 195, 0.32)');
           cone.addColorStop(1, 'rgba(254, 249, 195, 0)');
           ctx.fillStyle = cone;
           ctx.beginPath();
@@ -1241,167 +1379,355 @@ const HKRaceRenderer = (() => {
           ctx.fill();
         }
       }
-
-      // 內圈綠化帶 (看台與賽道之間)
-      ctx.fillStyle = venue.isNight ? '#0a3322' : '#1b5e38';
-      ctx.fillRect(0, skyBottom, W, 20);
     }
 
-    _drawTrackSurface(ctx, W, trackTop, trackBottom, venue, race) {
+    // 繪製真實彎曲跑道帶 + 內場綠茵 (靠內欄一側) + 外場圍欄區 (靠外欄一側)
+    _drawTrackSurface(ctx, W, H, trackTop, trackBottom, venue, race, camState) {
       const trackH = trackBottom - trackTop;
       const isDirt = venue.surface === 'dirt';
+      const step = 18;
 
-      // 底色
-      if (isDirt) {
-        const g = ctx.createLinearGradient(0, trackTop, 0, trackBottom);
-        g.addColorStop(0, '#b58450');
-        g.addColorStop(0.5, '#c4935d');
-        g.addColorStop(1, '#a67542');
-        ctx.fillStyle = g;
-      } else if (venue.isNight) {
-        const g = ctx.createLinearGradient(0, trackTop, 0, trackBottom);
-        g.addColorStop(0, '#145a32');
-        g.addColorStop(0.5, '#1b7240');
-        g.addColorStop(1, '#124e2b');
-        ctx.fillStyle = g;
-      } else {
-        const g = ctx.createLinearGradient(0, trackTop, 0, trackBottom);
-        g.addColorStop(0, '#1f7a43');
-        g.addColorStop(0.5, '#279151');
-        g.addColorStop(1, '#1b6b3a');
-        ctx.fillStyle = g;
-      }
-      ctx.fillRect(0, trackTop, W, trackH);
-
-      // 垂直剪草紋 / 泥地紋理 (向左→右快速滾動，配合馬匹由右向左衝刺！)
-      const stripeW = 48;
-      const period = stripeW * 2;
-      const offset = ((this.cameraX * PIXELS_PER_METER) % period + period) % period;
-      ctx.fillStyle = isDirt ? 'rgba(255,235,200,0.06)' : 'rgba(255,255,255,0.055)';
-      for (let sx = offset - period; sx < W + period; sx += period) {
-        ctx.fillRect(sx, trackTop, stripeW, trackH);
+      // 1. 依螢幕 X 採樣彎道弧線點集，讓整個跑道在轉彎時呈現流暢真實弧度！
+      const pts = [];
+      for (let sx = -step; sx <= W + step; sx += step) {
+        const wx = this._sideScreenToWorldX(sx, W, camState.dir);
+        const by = this._sideBendOffsetY(wx, race, camState, H) + this.sideCamYOffset;
+        pts.push({ sx, wx, topY: trackTop + by, botY: trackBottom + by });
       }
 
-      // 微妙跑道分線 (幫助騎師判斷 7 條走線位置)
-      ctx.strokeStyle = isDirt ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.10)';
+      // 內場草坪與外場底色 (明確區分哪一邊係「內欄靠內場」vs「外欄靠場外」!)
+      const infieldCol = venue.isNight ? '#0a3320' : '#14532d';
+      const outerApronCol = venue.isNight ? '#0f172a' : '#263547';
+      const topSideCol = camState.innerAtTop ? infieldCol : outerApronCol;
+      const botSideCol = camState.innerAtTop ? outerApronCol : infieldCol;
+
+      // 填滿跑道上方區域 (至天際線)
+      ctx.fillStyle = topSideCol;
+      ctx.beginPath();
+      ctx.moveTo(pts[0].sx, Math.round(H * 0.35));
+      for (const pt of pts) ctx.lineTo(pt.sx, pt.topY);
+      ctx.lineTo(pts[pts.length - 1].sx, Math.round(H * 0.35));
+      ctx.closePath();
+      ctx.fill();
+
+      // 填滿跑道下方區域 (至底部邊緣)
+      ctx.fillStyle = botSideCol;
+      ctx.beginPath();
+      ctx.moveTo(pts[0].sx, H + 10);
+      for (const pt of pts) ctx.lineTo(pt.sx, pt.botY);
+      ctx.lineTo(pts[pts.length - 1].sx, H + 10);
+      ctx.closePath();
+      ctx.fill();
+
+      // 2. 繪製彎曲跑道主體與跟隨世界座標的剪草紋 / 泥地條紋
+      const stripeMeters = 5.5;
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = pts[i];
+        const b = pts[i + 1];
+        const midWx = (a.wx + b.wx) * 0.5;
+        const alt = Math.floor(midWx / stripeMeters) % 2 === 0;
+        if (isDirt) {
+          ctx.fillStyle = alt ? '#b98852' : '#c6955e';
+        } else if (venue.isNight) {
+          ctx.fillStyle = alt ? '#145a32' : '#1b7240';
+        } else {
+          ctx.fillStyle = alt ? '#1f7a43' : '#279151';
+        }
+        ctx.beginPath();
+        ctx.moveTo(a.sx, a.topY);
+        ctx.lineTo(b.sx + 0.6, b.topY);
+        ctx.lineTo(b.sx + 0.6, b.botY);
+        ctx.lineTo(a.sx, a.botY);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // 3. 內欄靠內側鋪設一條細膩亮綠「內欄草邊帶」(讓玩家一眼鎖定內欄慳位線！)
+      ctx.strokeStyle = 'rgba(74, 222, 128, 0.35)';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      pts.forEach((pt, idx) => {
+        const y = camState.innerAtTop ? (pt.topY + 4) : (pt.botY - 4);
+        if (idx === 0) ctx.moveTo(pt.sx, y);
+        else ctx.lineTo(pt.sx, y);
+      });
+      ctx.stroke();
+
+      // 4. 彎曲 7 條跑道虛線分道線
+      ctx.strokeStyle = isDirt ? 'rgba(255,255,255,0.14)' : 'rgba(255,255,255,0.12)';
       ctx.setLineDash([10, 14]);
       ctx.lineWidth = 1;
-      for (let i = 1; i < HKRaceEngine.NUM_LANES; i++) {
-        const ly = trackTop + (i / HKRaceEngine.NUM_LANES) * trackH;
+      for (let laneIdx = 1; laneIdx < HKRaceEngine.NUM_LANES; laneIdx++) {
+        const frac = laneIdx / HKRaceEngine.NUM_LANES;
         ctx.beginPath();
-        ctx.moveTo(0, ly);
-        ctx.lineTo(W, ly);
+        pts.forEach((pt, idx) => {
+          const ly = pt.topY + frac * trackH;
+          if (idx === 0) ctx.moveTo(pt.sx, ly);
+          else ctx.lineTo(pt.sx, ly);
+        });
         ctx.stroke();
       }
       ctx.setLineDash([]);
     }
 
-    _drawTrackMarkers(ctx, W, trackTop, trackBottom, race, engine) {
+    _drawTrackMarkers(ctx, W, H, trackTop, trackBottom, race, engine, camState) {
       const dist = race.distance;
-      const toScreenX = (m) => W - (m - this.cameraX) * PIXELS_PER_METER;
+      const toScreenX = (m) => this._sideWorldToScreenX(m, W, camState.dir);
+      const getBandY = (m) => this._sideBendOffsetY(m, race, camState, H) + this.sideCamYOffset;
 
-      // 1. 距離標誌牌 (每 200 米一支紅白距離柱，香港直播由右向左推進!)
+      // 1. 距離標誌牌 (每 200 米一支紅白距離柱，豎立於內欄一側！)
       for (let m = 200; m < dist; m += 200) {
         const rem = dist - m;
         const sx = toScreenX(m);
-        if (sx < -40 || sx > W + 40) continue;
+        if (sx < -45 || sx > W + 45) continue;
+        const by = getBandY(m);
+        const tTop = trackTop + by;
+        const tBot = trackBottom + by;
 
         // 場地微線
         ctx.strokeStyle = 'rgba(255,255,255,0.22)';
         ctx.lineWidth = 1.5;
         ctx.beginPath();
-        ctx.moveTo(sx, trackTop);
-        ctx.lineTo(sx, trackBottom);
+        ctx.moveTo(sx, tTop);
+        ctx.lineTo(sx, tBot);
         ctx.stroke();
 
-        // 柱子與牌匾
+        // 距離牌固定豎立於「內欄」一側，強化內欄辨識！
+        const poleBaseY = camState.innerAtTop ? tTop : tBot;
+        const dirY = camState.innerAtTop ? -1 : 1;
         ctx.fillStyle = '#f8fafc';
-        ctx.fillRect(sx - 2, trackTop - 30, 4, 28);
+        ctx.fillRect(sx - 2, poleBaseY + (dirY < 0 ? -28 : 2), 4, 26);
         ctx.fillStyle = rem <= 400 ? '#dc2626' : '#0f5132';
-        ctx.fillRect(sx - 20, trackTop - 38, 40, 17);
+        const boardY = dirY < 0 ? poleBaseY - 38 : poleBaseY + 12;
+        ctx.fillRect(sx - 20, boardY, 40, 17);
         ctx.strokeStyle = '#fbbf24';
         ctx.lineWidth = 1;
-        ctx.strokeRect(sx - 20, trackTop - 38, 40, 17);
+        ctx.strokeRect(sx - 20, boardY, 40, 17);
         ctx.fillStyle = '#ffffff';
         ctx.font = 'bold 10px sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText(`${rem}m`, sx, trackTop - 26);
+        ctx.fillText(`${rem}m`, sx, boardY + 12);
       }
 
-      // 2. 起步閘廂 (位於右側 x = 0，馬匹向左彈出！)
+      // 2. 起步閘廂 (x = 0，依目前鏡頭方向朝前開閘！)
       const gateX = toScreenX(0);
       if (gateX > -80 && gateX < W + 80) {
+        const by = getBandY(0);
+        const tTop = trackTop + by;
+        const tBot = trackBottom + by;
+        const backOff = camState.dir > 0 ? -18 : 10;
+        const doorOff = camState.dir > 0 ? 14 : -14;
         ctx.fillStyle = 'rgba(226, 232, 240, 0.85)';
-        ctx.fillRect(gateX + 10, trackTop - 10, 8, trackBottom - trackTop + 16);
+        ctx.fillRect(gateX + backOff, tTop - 10, 8, tBot - tTop + 16);
         ctx.fillStyle = '#1e293b';
-        ctx.fillRect(gateX - 20, trackTop - 20, 44, 14);
+        ctx.fillRect(gateX - 22, tTop - 20, 44, 14);
         ctx.fillStyle = '#fbbf24';
         ctx.font = 'bold 10px sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText('START', gateX + 2, trackTop - 10);
+        ctx.fillText('START', gateX, tTop - 10);
 
-        // 倒數時顯示緊閉的金屬閘門 (位於起點左側前方)
         if (engine.phase === 'countdown') {
           ctx.strokeStyle = '#e2e8f0';
           ctx.lineWidth = 3;
           ctx.beginPath();
-          ctx.moveTo(gateX - 14, trackTop);
-          ctx.lineTo(gateX - 14, trackBottom);
+          ctx.moveTo(gateX + doorOff, tTop);
+          ctx.lineTo(gateX + doorOff, tBot);
           ctx.stroke();
         }
       }
 
-      // 3. 終點線 (Winning Post，位於左側 x = dist！)
-      const finishX = toScreenX(dist);
-      if (finishX > -60 && finishX < W + 60) {
-        // 紅白格仔終點線
-        const sq = 10;
-        for (let y = trackTop; y < trackBottom; y += sq) {
-          const odd = Math.floor((y - trackTop) / sq) % 2 === 0;
-          ctx.fillStyle = odd ? '#ffffff' : '#dc2626';
-          ctx.fillRect(finishX - 6, y, 6, Math.min(sq, trackBottom - y));
-          ctx.fillStyle = odd ? '#dc2626' : '#ffffff';
-          ctx.fillRect(finishX, y, 6, Math.min(sq, trackBottom - y));
+      // 3. 終點線 (Winning Post，只於最後直路鏡頭顯示，位於左側 x = dist！)
+      if (camState.isHomeCam) {
+        const finishX = toScreenX(dist);
+        if (finishX > -60 && finishX < W + 60) {
+          const by = getBandY(dist);
+          const tTop = trackTop + by;
+          const tBot = trackBottom + by;
+          const sq = 10;
+          for (let y = tTop; y < tBot; y += sq) {
+            const odd = Math.floor((y - tTop) / sq) % 2 === 0;
+            ctx.fillStyle = odd ? '#ffffff' : '#dc2626';
+            ctx.fillRect(finishX - 6, y, 6, Math.min(sq, tBot - y));
+            ctx.fillStyle = odd ? '#dc2626' : '#ffffff';
+            ctx.fillRect(finishX, y, 6, Math.min(sq, tBot - y));
+          }
+
+          ctx.fillStyle = '#dc2626';
+          ctx.fillRect(finishX - 3, tTop - 52, 6, 52);
+          ctx.beginPath();
+          ctx.arc(finishX, tTop - 56, 10, 0, Math.PI * 2);
+          ctx.fillStyle = '#fbbf24';
+          ctx.fill();
+          ctx.strokeStyle = '#dc2626';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+
+          ctx.fillStyle = '#ffffff';
+          ctx.font = 'bold 11px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText('終點', finishX, tTop - 70);
         }
-
-        // 凱旋終點柱
-        ctx.fillStyle = '#dc2626';
-        ctx.fillRect(finishX - 3, trackTop - 52, 6, 52);
-        ctx.beginPath();
-        ctx.arc(finishX, trackTop - 56, 10, 0, Math.PI * 2);
-        ctx.fillStyle = '#fbbf24';
-        ctx.fill();
-        ctx.strokeStyle = '#dc2626';
-        ctx.lineWidth = 2;
-        ctx.stroke();
-
-        ctx.fillStyle = '#ffffff';
-        ctx.font = 'bold 11px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText('終點', finishX, trackTop - 70);
       }
 
       ctx.textAlign = 'left';
     }
 
-    _drawRail(ctx, W, y, isTop, isNight) {
-      const postSpacing = 62;
-      const offset = ((this.cameraX * PIXELS_PER_METER) % postSpacing + postSpacing) % postSpacing;
-
-      ctx.fillStyle = isNight ? '#cbd5e1' : '#f8fafc';
-      for (let x = offset - postSpacing; x < W + postSpacing; x += postSpacing) {
-        ctx.fillRect(x, y, 4, isTop ? 10 : 12);
+    // 繪製明確區分的「內欄 (純白跑道欄 + 翠綠內欄標示)」與「外欄 (深藍金邊圍欄 + 外欄標示)」
+    _drawCurvedRail(ctx, W, H, baseY, isTopEdge, isInnerRail, race, camState, venue) {
+      const step = 18;
+      const pts = [];
+      for (let sx = -step; sx <= W + step; sx += step) {
+        const wx = this._sideScreenToWorldX(sx, W, camState.dir);
+        const by = this._sideBendOffsetY(wx, race, camState, H) + this.sideCamYOffset;
+        pts.push({ sx, wx, y: baseY + by });
       }
-      ctx.fillStyle = isNight ? '#e2e8f0' : '#ffffff';
-      ctx.fillRect(0, y, W, 4);
-      ctx.fillStyle = 'rgba(0,0,0,0.22)';
-      ctx.fillRect(0, y + 4, W, 2);
+
+      ctx.save();
+      if (isInnerRail) {
+        // 內欄：經典香港馬會純白跑道護欄 + 內欄支柱 + 綠色「內欄」指示牌
+        ctx.fillStyle = '#ffffff';
+        const postMeters = 4.5;
+        const firstM = Math.floor(Math.min(pts[0].wx, pts[pts.length - 1].wx) / postMeters) * postMeters;
+        const lastM = Math.ceil(Math.max(pts[0].wx, pts[pts.length - 1].wx) / postMeters) * postMeters;
+        for (let m = firstM; m <= lastM; m += postMeters) {
+          const sx = this._sideWorldToScreenX(m, W, camState.dir);
+          if (sx < -10 || sx > W + 10) continue;
+          const py = baseY + this._sideBendOffsetY(m, race, camState, H) + this.sideCamYOffset;
+          ctx.fillRect(sx - 1.5, isTopEdge ? py - 5 : py, 3, 10);
+        }
+        // 主白欄橫桿
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 4.5;
+        ctx.beginPath();
+        pts.forEach((pt, idx) => {
+          const y = isTopEdge ? pt.y - 3 : pt.y + 3;
+          if (idx === 0) ctx.moveTo(pt.sx, y);
+          else ctx.lineTo(pt.sx, y);
+        });
+        ctx.stroke();
+
+        // 內欄翠綠邊線 + 沿途「內欄」小牌
+        ctx.strokeStyle = '#22c55e';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        pts.forEach((pt, idx) => {
+          const y = isTopEdge ? pt.y - 6 : pt.y + 6;
+          if (idx === 0) ctx.moveTo(pt.sx, y);
+          else ctx.lineTo(pt.sx, y);
+        });
+        ctx.stroke();
+
+        const tagMeters = 16;
+        const firstTag = Math.floor(Math.min(pts[0].wx, pts[pts.length - 1].wx) / tagMeters) * tagMeters;
+        for (let m = firstTag; m <= lastM; m += tagMeters) {
+          const sx = this._sideWorldToScreenX(m, W, camState.dir);
+          if (sx < 30 || sx > W - 30) continue;
+          const py = baseY + this._sideBendOffsetY(m, race, camState, H) + this.sideCamYOffset;
+          const ty = isTopEdge ? py - 15 : py + 9;
+          ctx.fillStyle = 'rgba(6, 78, 59, 0.88)';
+          this._roundRect(ctx, sx - 20, ty - 6, 40, 12, 3);
+          ctx.fill();
+          ctx.fillStyle = '#86efac';
+          ctx.font = 'bold 8.5px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText('內欄', sx, ty + 3);
+        }
+      } else {
+        // 外欄：深藍金邊馬場外圍廣告圍欄 + 沿途「外欄」小牌
+        ctx.strokeStyle = '#1e293b';
+        ctx.lineWidth = 7;
+        ctx.beginPath();
+        pts.forEach((pt, idx) => {
+          const y = isTopEdge ? pt.y - 3 : pt.y + 4;
+          if (idx === 0) ctx.moveTo(pt.sx, y);
+          else ctx.lineTo(pt.sx, y);
+        });
+        ctx.stroke();
+
+        ctx.strokeStyle = '#d4af37';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        pts.forEach((pt, idx) => {
+          const y = isTopEdge ? pt.y - 6 : pt.y + 1;
+          if (idx === 0) ctx.moveTo(pt.sx, y);
+          else ctx.lineTo(pt.sx, y);
+        });
+        ctx.stroke();
+
+        const tagMeters = 18;
+        const firstTag = Math.floor(Math.min(pts[0].wx, pts[pts.length - 1].wx) / tagMeters) * tagMeters;
+        const lastM = Math.ceil(Math.max(pts[0].wx, pts[pts.length - 1].wx) / tagMeters) * tagMeters;
+        for (let m = firstTag; m <= lastM; m += tagMeters) {
+          const sx = this._sideWorldToScreenX(m, W, camState.dir);
+          if (sx < 30 || sx > W - 30) continue;
+          const py = baseY + this._sideBendOffsetY(m, race, camState, H) + this.sideCamYOffset;
+          const ty = isTopEdge ? py - 14 : py + 11;
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.86)';
+          this._roundRect(ctx, sx - 20, ty - 6, 40, 12, 3);
+          ctx.fill();
+          ctx.fillStyle = '#fde68a';
+          ctx.font = 'bold 8.5px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText('外欄', sx, ty + 3);
+        }
+      }
+      ctx.restore();
     }
 
-    _drawParticles(ctx, trackTop, trackH, particles) {
+    _drawSideCameraBadge(ctx, W, H, camState, engine) {
+      const isNarrow = W < 520;
+      ctx.save();
+
+      // 彎道頂點機位切換柔焦轉場
+      if (this.camCutFlashTimer > 0) {
+        const alpha = Math.min(0.45, this.camCutFlashTimer * 1.25);
+        ctx.fillStyle = `rgba(4, 12, 22, ${alpha.toFixed(2)})`;
+        ctx.fillRect(0, 0, W, H);
+        if (this.camCutLabel) {
+          ctx.fillStyle = 'rgba(10, 24, 38, 0.92)';
+          const bw = isNarrow ? 210 : 250;
+          this._roundRect(ctx, W * 0.5 - bw * 0.5, H * 0.16, bw, 28, 14);
+          ctx.fill();
+          ctx.strokeStyle = '#fbbf24';
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+          ctx.fillStyle = '#fde68a';
+          ctx.font = `bold ${isNarrow ? 11 : 12.5}px sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.fillText(this.camCutLabel, W * 0.5, H * 0.16 + 18);
+        }
+      }
+
+      // 左上角直播鏡頭與內外欄方位膠囊 (重播模式時排於 REPLAY 標章下方，永不重疊)
+      const bx = 10;
+      const by = engine.isReplay ? (isNarrow ? 50 : 60) : 10;
+      const dirTxt = camState.dir > 0 ? '左→右' : '右→左';
+      const railTxt = camState.innerAtTop ? '上:內欄 / 下:外欄' : '上:外欄 / 下:內欄';
+      const fullTxt = isNarrow
+        ? `${camState.stageTag}｜${camState.innerAtTop ? '上內欄' : '下內欄'}`
+        : `${camState.stageTag} (${dirTxt})｜${railTxt}`;
+      ctx.font = `bold ${isNarrow ? 9.5 : 11}px sans-serif`;
+      const tw = ctx.measureText(fullTxt).width + 18;
+      ctx.fillStyle = camState.inBend ? 'rgba(14, 116, 144, 0.88)' : 'rgba(7, 17, 26, 0.80)';
+      this._roundRect(ctx, bx, by, tw, isNarrow ? 22 : 25, 7);
+      ctx.fill();
+      ctx.strokeStyle = camState.inBend ? '#38bdf8' : 'rgba(212, 175, 55, 0.5)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = '#f8fafc';
+      ctx.textAlign = 'left';
+      ctx.fillText(fullTxt, bx + 9, by + (isNarrow ? 14.5 : 16.5));
+      ctx.restore();
+    }
+
+    _drawParticles(ctx, W, H, trackTop, trackH, particles, race, camState) {
       for (const p of particles) {
-        const sx = this.width - (p.x - this.cameraX) * PIXELS_PER_METER;
-        const sy = trackTop + ((p.lane + 0.5) / HKRaceEngine.NUM_LANES) * trackH + 10;
+        const sx = this._sideWorldToScreenX(p.x, W, camState.dir);
+        if (sx < -20 || sx > W + 20) continue;
+        const laneNorm = (p.lane + 0.5) / HKRaceEngine.NUM_LANES;
+        const visualRatio = camState.innerAtTop ? laneNorm : (1 - laneNorm);
+        const by = this._sideBendOffsetY(p.x, race, camState, H) + this.sideCamYOffset;
+        const sy = (trackTop + by) + visualRatio * trackH + 10;
         const alpha = Math.max(0, p.life / p.maxLife);
         ctx.globalAlpha = alpha;
         ctx.fillStyle = p.color;
@@ -1412,15 +1738,22 @@ const HKRaceRenderer = (() => {
       ctx.globalAlpha = 1;
     }
 
-    // 繪製精細動態奔馳馬匹與騎師 (香港真實電視直播視角：由右向左疾馳衝線！)
-    _drawHorseAndJockey(ctx, runner, trackTop, trackH, isNight, engine) {
-      const sx = this.width - (runner.x - this.cameraX) * PIXELS_PER_METER;
-      if (sx < -90 || sx > this.width + 90) return;
+    // 繪製精細動態奔馳馬匹與騎師 (隨真實彎道弧線上下跟隨、微幅傾身，並隨對面/最後直路切換正確奔跑方向！)
+    _drawHorseAndJockey(ctx, W, H, runner, trackTop, trackH, isNight, engine, race, camState) {
+      const sx = this._sideWorldToScreenX(runner.x, W, camState.dir);
+      if (sx < -95 || sx > W + 95) return;
 
-      const laneRatio = (runner.lane + 0.52) / HKRaceEngine.NUM_LANES;
-      const sy = trackTop + laneRatio * trackH;
-      // 透視縮放：越靠外疊(近鏡頭)馬匹略大
-      const scale = 0.84 + laneRatio * 0.24;
+      const laneNorm = (runner.lane + 0.52) / HKRaceEngine.NUM_LANES;
+      const visualRatio = camState.innerAtTop ? laneNorm : (1 - laneNorm);
+      const by = this._sideBendOffsetY(runner.x, race, camState, H) + this.sideCamYOffset;
+      const sy = (trackTop + by) + visualRatio * trackH;
+      // 透視縮放：越靠畫面下方(近鏡頭)馬匹略大
+      const scale = 0.84 + visualRatio * 0.24;
+
+      // 彎道順滑傾角 (跟隨跑道彎曲切線自然傾斜)
+      const yPrev = this._sideBendOffsetY(runner.x - 3, race, camState, H);
+      const yNext = this._sideBendOffsetY(runner.x + 3, race, camState, H);
+      const bendRot = Math.max(-0.16, Math.min(0.16, Math.atan2(yNext - yPrev, 6 * PIXELS_PER_METER))) * camState.dir;
 
       const phase = runner.stridePhase;
       const bob = Math.sin(phase * 2) * (runner.speed > 1 ? 2.6 : 0.4);
@@ -1429,8 +1762,9 @@ const HKRaceRenderer = (() => {
 
       ctx.save();
       ctx.translate(sx, sy + bob);
-      // 水平翻轉讓馬匹與騎師朝左 (由右→左衝向終點)，文字再局部反轉保持正向清晰！
-      ctx.scale(-scale, scale);
+      ctx.rotate(bendRot);
+      // 對面直路 dir=+1 朝右、最後直路 dir=-1 朝左；文字局部正向不鏡像！
+      ctx.scale(camState.dir * scale, scale);
 
       // 1. 地面陰影
       ctx.fillStyle = isNight ? 'rgba(0,0,0,0.45)' : 'rgba(0,0,0,0.28)';
@@ -1576,7 +1910,7 @@ const HKRaceRenderer = (() => {
       ctx.strokeRect(-10, -11, 16, 11);
       ctx.save();
       ctx.translate(-2, -2.5);
-      ctx.scale(-1, 1);
+      if (camState.dir < 0) ctx.scale(-1, 1);
       ctx.fillStyle = '#0f172a';
       ctx.font = 'bold 9px sans-serif';
       ctx.textAlign = 'center';
@@ -1641,7 +1975,7 @@ const HKRaceRenderer = (() => {
       // 11. 頭頂標籤 (玩家 / 聯機對手 / 投注馬匹 / 編號牌，局部正向繪製文字不鏡像！)
       const tagY = -36;
       ctx.save();
-      ctx.scale(-1, 1);
+      if (camState.dir < 0) ctx.scale(-1, 1);
       if (runner.isPlayer) {
         ctx.fillStyle = runner.isBoxed ? '#dc2626' : '#f59e0b';
         this._roundRect(ctx, -24, tagY - 12, 48, 16, 4);

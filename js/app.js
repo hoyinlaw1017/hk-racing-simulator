@@ -345,9 +345,8 @@
         `
         : `
           <li><kbd>Space</kbd> <strong>開閘反應 & 節奏打鞭</strong>：開閘瞬間按下搶先彈出；直路對準黃金區間打鞭發揮最大加速！</li>
-          <li><kbd>↑</kbd> <kbd>↓</kbd> 或 <kbd>W</kbd> <kbd>S</kbd> <strong>上下移欄走位</strong>：貼近內欄慳位、或移出外疊避開塞車望空衝刺。</li>
-          <li><kbd>←</kbd> / <kbd>A</kbd> <strong>推騎推進</strong>：順著香港直播由右向左衝刺方向，積極催策佔取先機。</li>
-          <li><kbd>→</kbd> / <kbd>D</kbd> <strong>收韁留力</strong>：早段藏於馬群後方「遮擋」大幅節省體力。</li>
+          <li><kbd>↑</kbd> <kbd>↓</kbd> 或 <kbd>W</kbd> <kbd>S</kbd> <strong>上下移欄走位</strong>：依鏡頭自動對應內外欄方向（對面直路內欄在下方，最後直路內欄在上方）。</li>
+          <li><kbd>←</kbd> <kbd>→</kbd> 或 <kbd>A</kbd> <kbd>D</kbd> <strong>前推／收韁控速</strong>：順著馬匹奔跑方向按為推騎、反方向為收韁留力！</li>
           <li><kbd>V</kbd> <strong>即時切換視角</strong>：隨時切換至「騎師第一人稱視角」！</li>
         `;
     }
@@ -391,10 +390,13 @@
       if (dir === 'left') return 'up';
       if (dir === 'right') return 'down';
     } else {
-      if (dir === 'top') return 'up';
-      if (dir === 'bottom') return 'down';
-      if (dir === 'left') return 'urge';
-      if (dir === 'right') return 'hold';
+      const ori = (state.renderer && typeof state.renderer.getSideViewOrientation === 'function')
+        ? state.renderer.getSideViewOrientation()
+        : { dir: -1, innerAtTop: true };
+      if (dir === 'top') return ori.innerAtTop ? 'up' : 'down';
+      if (dir === 'bottom') return ori.innerAtTop ? 'down' : 'up';
+      if (dir === 'left') return ori.dir < 0 ? 'urge' : 'hold';
+      if (dir === 'right') return ori.dir > 0 ? 'urge' : 'hold';
     }
     return null;
   }
@@ -1571,6 +1573,16 @@
     if (state.mode === 'jockey') {
       const p = eng.getPlayerRunner();
       if (!p) return;
+      // 橫向視角下依對面直路/最後直路即時更新「向內欄/向外疊」按鈕箭咀方向
+      if (state.jockeyViewMode === 'side' && state.renderer && typeof state.renderer.getSideViewOrientation === 'function') {
+        const ori = state.renderer.getSideViewOrientation();
+        const padIn = $('pad-inner');
+        const padOut = $('pad-outer');
+        if (padIn && padOut) {
+          padIn.querySelector('.steer-arrow').textContent = ori.innerAtTop ? '▲' : '▼';
+          padOut.querySelector('.steer-arrow').textContent = ori.innerAtTop ? '▼' : '▲';
+        }
+      }
       $('hud-rank-badge').textContent = `第 ${p.rank} 位 / ${eng.runners.length}`;
       $('hud-speed').textContent = `${(p.speed * 3.6).toFixed(1)} km/h`;
 
@@ -3220,7 +3232,8 @@
       });
     });
 
-    // 鍵盤騎師操控 (同時支援一鍵/長按步速 + 移欄 + 按 V 切換視角)
+    // 鍵盤騎師操控 (同時支援一鍵/長按步速 + 移欄 + 按 V 切換視角；紀錄按鍵時動作防機位切換卡鍵！)
+    const activeKeyPropMap = new Map();
     window.addEventListener('keydown', (e) => {
       if (!state.engine || state.mode !== 'jockey' || state.engine.phase === 'finished') return;
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', ' '].includes(e.key) || e.code === 'Space') {
@@ -3238,8 +3251,9 @@
         return;
       }
       const handleDirKey = (dir) => {
-        const prop = mapDirectionToInput(dir);
+        const prop = activeKeyPropMap.get(key) || mapDirectionToInput(dir);
         if (!prop) return;
+        activeKeyPropMap.set(key, prop);
         if (prop === 'up') { state.engine.input.up = true; $('pad-inner').classList.add('active'); }
         else if (prop === 'down') { state.engine.input.down = true; $('pad-outer').classList.add('active'); }
         else if (prop === 'hold') { applyPaceMode('hold'); }
@@ -3259,7 +3273,8 @@
       if (!state.engine) return;
       const key = e.key.toLowerCase();
       const releaseDirKey = (dir) => {
-        const prop = mapDirectionToInput(dir);
+        const prop = activeKeyPropMap.get(key) || mapDirectionToInput(dir);
+        activeKeyPropMap.delete(key);
         if (!prop) return;
         if (prop === 'up') { state.engine.input.up = false; $('pad-inner').classList.remove('active'); }
         else if (prop === 'down') { state.engine.input.down = false; $('pad-outer').classList.remove('active'); }
