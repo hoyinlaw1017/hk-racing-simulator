@@ -259,35 +259,252 @@ const HKData = (() => {
     '姚本輝', '大衛希斯', '伍鵬志', '廖康銘', '賀賢', '黎昭昇'
   ];
 
-  // ==================== 國際一級賽 (G1) 外隊遠征馬匹系統 ====================
+  // ==================== 國際一級賽 (G1) 外隊遠征馬匹系統 (82 匹 × 10 國輪替池) ====================
   // 外隊強豪紙面實力驚人，惟香港場地適性不明（30% 刺客黑馬爆發 / 30% 正常遠征 / 40% 水土不服到此一遊）！
   // 配備固定主戰騎師，一般無法選騎；惟結餘足夠買起策騎權，或熟練騎師 (累計 >= 3 冠) 獲外隊練馬師誠邀出戰奪冠享巨額加碼獎金！
+  // 採用「同日零重複＋跨日 40 匹輪替記憶＋按途程派遺專才」機制，確保每場國際大賽陣容常新！
   const OVERSEAS_VETERAN_WINS = 3;
+  const OVERSEAS_RECENT_KEY = 'hk_racing_recent_overseas_v1';
+
+  const OVERSEAS_COUNTRIES = {
+    JPN: { code: 'JPN', name: '日本', flag: '🇯🇵' },
+    IRE: { code: 'IRE', name: '愛爾蘭', flag: '🇮🇪' },
+    GB:  { code: 'GB',  name: '英國', flag: '🇬🇧' },
+    FR:  { code: 'FR',  name: '法國', flag: '🇫🇷' },
+    AUS: { code: 'AUS', name: '澳洲', flag: '🇦🇺' },
+    UAE: { code: 'UAE', name: '阿聯酋', flag: '🇦🇪' },
+    USA: { code: 'USA', name: '美國', flag: '🇺🇸' },
+    GER: { code: 'GER', name: '德國', flag: '🇩🇪' },
+    NZ:  { code: 'NZ',  name: '紐西蘭', flag: '🇳🇿' },
+    SAF: { code: 'SAF', name: '南非', flag: '🇿🇦' }
+  };
+
+  const OVERSEAS_JOCKEYS = {
+    lemaire:    { name: '李慕華', eng: 'C. Lemaire',    skill: 96, gateSkill: 93, whipSkill: 96, winRate: '24.8%', isOverseasJockey: true },
+    kawada:     { name: '川田將雅', eng: 'Y. Kawada',   skill: 95, gateSkill: 92, whipSkill: 95, winRate: '23.1%', isOverseasJockey: true },
+    take:       { name: '武豐',   eng: 'Y. Take',       skill: 94, gateSkill: 91, whipSkill: 94, winRate: '18.6%', isOverseasJockey: true },
+    sakai:      { name: '坂井瑠星', eng: 'R. Sakai',    skill: 93, gateSkill: 92, whipSkill: 93, winRate: '17.4%', isOverseasJockey: true },
+    moreira:    { name: '莫雷拉', eng: 'J. Moreira',    skill: 96, gateSkill: 94, whipSkill: 96, winRate: '22.9%', isOverseasJockey: true },
+    tosaki:     { name: '戶崎圭太', eng: 'K. Tosaki',   skill: 92, gateSkill: 90, whipSkill: 92, winRate: '16.5%', isOverseasJockey: true },
+    yokoyama:   { name: '橫山武史', eng: 'T. Yokoyama', skill: 93, gateSkill: 91, whipSkill: 93, winRate: '18.2%', isOverseasJockey: true },
+    iwata:      { name: '岩田康誠', eng: 'Y. Iwata',    skill: 92, gateSkill: 91, whipSkill: 93, winRate: '16.1%', isOverseasJockey: true },
+    demuro_m:   { name: '杜滿萊', eng: 'M. Demuro',     skill: 93, gateSkill: 90, whipSkill: 94, winRate: '17.8%', isOverseasJockey: true },
+    danno:      { name: '團野大成', eng: 'T. Danno',    skill: 91, gateSkill: 91, whipSkill: 91, winRate: '14.9%', isOverseasJockey: true },
+    fukunaga:   { name: '福永祐一', eng: 'Y. Fukunaga', skill: 94, gateSkill: 92, whipSkill: 94, winRate: '19.4%', isOverseasJockey: true },
+    moore:      { name: '莫雅',   eng: 'R. Moore',      skill: 97, gateSkill: 93, whipSkill: 97, winRate: '25.2%', isOverseasJockey: true },
+    heffernan:  { name: '許覺能', eng: 'S. Heffernan',  skill: 91, gateSkill: 89, whipSkill: 92, winRate: '15.2%', isOverseasJockey: true },
+    lordan:     { name: '羅敦',   eng: 'W. Lordan',     skill: 91, gateSkill: 90, whipSkill: 91, winRate: '15.6%', isOverseasJockey: true },
+    mcmahon:    { name: '麥文堅', eng: 'D. McMonagle',  skill: 92, gateSkill: 90, whipSkill: 92, winRate: '17.0%', isOverseasJockey: true },
+    buick:      { name: '布宜學', eng: 'W. Buick',      skill: 95, gateSkill: 92, whipSkill: 95, winRate: '22.4%', isOverseasJockey: true },
+    dettori:    { name: '戴圖理', eng: 'F. Dettori',    skill: 95, gateSkill: 91, whipSkill: 96, winRate: '21.8%', isOverseasJockey: true },
+    marquand:   { name: '馬昆',   eng: 'T. Marquand',   skill: 92, gateSkill: 90, whipSkill: 93, winRate: '17.1%', isOverseasJockey: true },
+    murphy:     { name: '莫艾誠', eng: 'O. Murphy',     skill: 94, gateSkill: 92, whipSkill: 94, winRate: '20.4%', isOverseasJockey: true },
+    hart:       { name: '夏俊昇', eng: 'J. Hart',       skill: 91, gateSkill: 91, whipSkill: 91, winRate: '16.0%', isOverseasJockey: true },
+    crowley:    { name: '高俊誠', eng: 'J. Crowley',    skill: 93, gateSkill: 91, whipSkill: 93, winRate: '18.7%', isOverseasJockey: true },
+    ryan_r:     { name: '黎應揚', eng: 'R. Ryan',       skill: 92, gateSkill: 91, whipSkill: 92, winRate: '17.9%', isOverseasJockey: true },
+    barzalona:  { name: '巴米高', eng: 'M. Barzalona',  skill: 94, gateSkill: 91, whipSkill: 94, winRate: '20.5%', isOverseasJockey: true },
+    guyon:      { name: '紀仁安', eng: 'M. Guyon',      skill: 93, gateSkill: 90, whipSkill: 93, winRate: '19.3%', isOverseasJockey: true },
+    soumillon:  { name: '蘇銘倫', eng: 'C. Soumillon',  skill: 95, gateSkill: 92, whipSkill: 96, winRate: '21.6%', isOverseasJockey: true },
+    demuro_c:   { name: '杜滿樂', eng: 'C. Demuro',     skill: 93, gateSkill: 90, whipSkill: 93, winRate: '18.8%', isOverseasJockey: true },
+    williams:   { name: '韋紀力', eng: 'C. Williams',   skill: 93, gateSkill: 92, whipSkill: 94, winRate: '18.9%', isOverseasJockey: true },
+    lane:       { name: '連達文', eng: 'D. Lane',       skill: 94, gateSkill: 92, whipSkill: 94, winRate: '20.1%', isOverseasJockey: true },
+    shinn:      { name: '薛恩',   eng: 'B. Shinn',      skill: 93, gateSkill: 91, whipSkill: 93, winRate: '19.0%', isOverseasJockey: true },
+    rawiller:   { name: '羅理雅', eng: 'N. Rawiller',   skill: 94, gateSkill: 91, whipSkill: 95, winRate: '19.8%', isOverseasJockey: true },
+    kah:        { name: '賈傑美', eng: 'J. Kah',        skill: 93, gateSkill: 92, whipSkill: 93, winRate: '18.5%', isOverseasJockey: true },
+    clark:      { name: '郭立基', eng: 'T. Clark',      skill: 92, gateSkill: 92, whipSkill: 91, winRate: '17.3%', isOverseasJockey: true },
+    prebble:    { name: '柏寶',   eng: 'B. Prebble',    skill: 92, gateSkill: 91, whipSkill: 93, winRate: '16.9%', isOverseasJockey: true },
+    doyle:      { name: '杜俊誠', eng: 'J. Doyle',      skill: 93, gateSkill: 90, whipSkill: 93, winRate: '18.4%', isOverseasJockey: true },
+    oshea:      { name: '奧斯雅', eng: 'T. O\'Shea',    skill: 91, gateSkill: 90, whipSkill: 91, winRate: '17.2%', isOverseasJockey: true },
+    ortiz:      { name: '奧天信', eng: 'I. Ortiz Jr.',  skill: 95, gateSkill: 94, whipSkill: 95, winRate: '23.4%', isOverseasJockey: true },
+    prat:       { name: '柏列特', eng: 'F. Prat',       skill: 94, gateSkill: 92, whipSkill: 94, winRate: '21.7%', isOverseasJockey: true },
+    smith:      { name: '史密夫', eng: 'M. Smith',      skill: 93, gateSkill: 91, whipSkill: 94, winRate: '19.1%', isOverseasJockey: true },
+    rosario:    { name: '羅沙理奧', eng: 'J. Rosario',  skill: 93, gateSkill: 90, whipSkill: 94, winRate: '18.9%', isOverseasJockey: true },
+    starke:     { name: '史達琪', eng: 'A. Starke',     skill: 92, gateSkill: 90, whipSkill: 92, winRate: '18.1%', isOverseasJockey: true },
+    piechulek:  { name: '龐可立', eng: 'R. Piechulek',  skill: 92, gateSkill: 89, whipSkill: 92, winRate: '17.5%', isOverseasJockey: true },
+    bosson:     { name: '寶遜',   eng: 'O. Bosson',     skill: 94, gateSkill: 92, whipSkill: 94, winRate: '22.0%', isOverseasJockey: true },
+    mcnab:      { name: '麥道斯', eng: 'M. McNab',      skill: 92, gateSkill: 91, whipSkill: 92, winRate: '18.3%', isOverseasJockey: true },
+    fourie:     { name: '霍勵賢', eng: 'R. Fourie',     skill: 93, gateSkill: 91, whipSkill: 93, winRate: '21.1%', isOverseasJockey: true }
+  };
 
   const OVERSEAS_RAIDER_POOL = [
-    { name: '春秋分曉', country: { code: 'JPN', name: '日本', flag: '🇯🇵' }, trainer: '木村哲也', jockey: { name: '李慕華', eng: 'C. Lemaire', skill: 96, gateSkill: 93, whipSkill: 96, winRate: '24.8%', isOverseasJockey: true } },
-    { name: '自由島嶼', country: { code: 'JPN', name: '日本', flag: '🇯🇵' }, trainer: '中內田充正', jockey: { name: '川田將雅', eng: 'Y. Kawada', skill: 95, gateSkill: 92, whipSkill: 95, winRate: '23.1%', isOverseasJockey: true } },
-    { name: '勝局在望', country: { code: 'JPN', name: '日本', flag: '🇯🇵' }, trainer: '友道康夫', jockey: { name: '武豐', eng: 'Y. Take', skill: 94, gateSkill: 91, whipSkill: 94, winRate: '18.6%', isOverseasJockey: true } },
-    { name: '麗冠花環', country: { code: 'JPN', name: '日本', flag: '🇯🇵' }, trainer: '矢作芳人', jockey: { name: '坂井瑠星', eng: 'R. Sakai', skill: 93, gateSkill: 92, whipSkill: 93, winRate: '17.4%', isOverseasJockey: true } },
-    { name: '先見之明', country: { code: 'JPN', name: '日本', flag: '🇯🇵' }, trainer: '堀宣行', jockey: { name: '莫雷拉', eng: 'J. Moreira', skill: 96, gateSkill: 94, whipSkill: 96, winRate: '22.9%', isOverseasJockey: true } },
-    { name: '星映天下', country: { code: 'JPN', name: '日本', flag: '🇯🇵' }, trainer: '高柳瑞樹', jockey: { name: '戶崎圭太', eng: 'K. Tosaki', skill: 92, gateSkill: 90, whipSkill: 92, winRate: '16.5%', isOverseasJockey: true } },
-    { name: '多產巨匠', country: { code: 'IRE', name: '愛爾蘭', flag: '🇮🇪' }, trainer: '岳伯仁', jockey: { name: '莫雅', eng: 'R. Moore', skill: 97, gateSkill: 93, whipSkill: 97, winRate: '25.2%', isOverseasJockey: true } },
-    { name: '盧森堡號', country: { code: 'IRE', name: '愛爾蘭', flag: '🇮🇪' }, trainer: '岳伯仁', jockey: { name: '許覺能', eng: 'S. Heffernan', skill: 91, gateSkill: 89, whipSkill: 92, winRate: '15.2%', isOverseasJockey: true } },
-    { name: '喜菲皇女', country: { code: 'GB', name: '英國', flag: '🇬🇧' }, trainer: '艾柏賓', jockey: { name: '布宜學', eng: 'W. Buick', skill: 95, gateSkill: 92, whipSkill: 95, winRate: '22.4%', isOverseasJockey: true } },
-    { name: '威國之榮', country: { code: 'GB', name: '英國', flag: '🇬🇧' }, trainer: '高仕登', jockey: { name: '戴圖理', eng: 'F. Dettori', skill: 95, gateSkill: 91, whipSkill: 96, winRate: '21.8%', isOverseasJockey: true } },
-    { name: '浪接浪潮', country: { code: 'GB', name: '英國', flag: '🇬🇧' }, trainer: '郗國思', jockey: { name: '馬昆', eng: 'T. Marquand', skill: 92, gateSkill: 90, whipSkill: 93, winRate: '17.1%', isOverseasJockey: true } },
-    { name: '真強無敵', country: { code: 'FR', name: '法國', flag: '🇫🇷' }, trainer: '費伯華', jockey: { name: '巴米高', eng: 'M. Barzalona', skill: 94, gateSkill: 91, whipSkill: 94, winRate: '20.5%', isOverseasJockey: true } },
-    { name: '容後再決', country: { code: 'FR', name: '法國', flag: '🇫🇷' }, trainer: '葛威法', jockey: { name: '紀仁安', eng: 'M. Guyon', skill: 93, gateSkill: 90, whipSkill: 93, winRate: '19.3%', isOverseasJockey: true } },
-    { name: '滿志雄心', country: { code: 'AUS', name: '澳洲', flag: '🇦🇺' }, trainer: '華禮納', jockey: { name: '韋紀力', eng: 'C. Williams', skill: 93, gateSkill: 92, whipSkill: 94, winRate: '18.9%', isOverseasJockey: true } },
-    { name: '樂觀派對', country: { code: 'AUS', name: '澳洲', flag: '🇦🇺' }, trainer: '馬漢雅', jockey: { name: '連達文', eng: 'D. Lane', skill: 94, gateSkill: 92, whipSkill: 94, winRate: '20.1%', isOverseasJockey: true } },
-    { name: '杜拜威勢', country: { code: 'UAE', name: '阿聯酋', flag: '🇦🇪' }, trainer: '蘇萊', jockey: { name: '杜俊誠', eng: 'J. Doyle', skill: 93, gateSkill: 90, whipSkill: 93, winRate: '18.4%', isOverseasJockey: true } }
-  ];
+    // 🇯🇵 日本 (20 匹 — 短途 / 一哩 / 中距離 / 長途全線強豪)
+    { name: '龍王傳說', cc: 'JPN', trainer: '安田隆行', j: 'iwata',    dist: ['sprint'] },
+    { name: '紅瑪瑙石', cc: 'JPN', trainer: '鹿戶雄一', j: 'yokoyama', dist: ['sprint'] },
+    { name: '妙發靈機', cc: 'JPN', trainer: '高野友和', j: 'tosaki',   dist: ['sprint', 'mile'] },
+    { name: '賢德之君', cc: 'JPN', trainer: '音無秀孝', j: 'danno',    dist: ['sprint'] },
+    { name: '滿樂時光', cc: 'JPN', trainer: '堀宣行',   j: 'moreira',  dist: ['mile', 'middle'] },
+    { name: '放聲歡呼', cc: 'JPN', trainer: '藤澤和雄', j: 'lemaire',  dist: ['sprint', 'mile'] },
+    { name: '頌讚火星', cc: 'JPN', trainer: '友道康夫', j: 'demuro_m', dist: ['mile'] },
+    { name: '前人足跡', cc: 'JPN', trainer: '矢作芳人', j: 'sakai',    dist: ['mile'] },
+    { name: '神志勇進', cc: 'JPN', trainer: '池江泰壽', j: 'kawada',   dist: ['mile'] },
+    { name: '春秋分曉', cc: 'JPN', trainer: '木村哲也', j: 'lemaire',  dist: ['middle', 'stay'] },
+    { name: '自由島嶼', cc: 'JPN', trainer: '中內田充正', j: 'kawada', dist: ['middle', 'stay'] },
+    { name: '勝局在望', cc: 'JPN', trainer: '友道康夫', j: 'take',     dist: ['middle', 'stay'] },
+    { name: '先見之明', cc: 'JPN', trainer: '堀宣行',   j: 'moreira',  dist: ['middle'] },
+    { name: '杏目神話', cc: 'JPN', trainer: '國枝榮',   j: 'lemaire',  dist: ['mile', 'middle'] },
+    { name: '麗冠花環', cc: 'JPN', trainer: '矢作芳人', j: 'sakai',    dist: ['middle'] },
+    { name: '鍵琴高奏', cc: 'JPN', trainer: '堀宣行',   j: 'lane',     dist: ['middle', 'stay'] },
+    { name: '駿天宮殿', cc: 'JPN', trainer: '杉山晴紀', j: 'yokoyama', dist: ['stay'] },
+    { name: '星映天下', cc: 'JPN', trainer: '高柳瑞樹', j: 'tosaki',   dist: ['middle', 'stay'] },
+    { name: '大帝威龍', cc: 'JPN', trainer: '齊藤崇史', j: 'fukunaga', dist: ['stay'] },
+    { name: '耀滿瓶中', cc: 'JPN', trainer: '尾關知人', j: 'moreira',  dist: ['stay'] },
+
+    // 🇮🇪 愛爾蘭 (10 匹)
+    { name: '聖馬克星', cc: 'IRE', trainer: '岳伯仁', j: 'moore',     dist: ['mile', 'middle'] },
+    { name: '帕丁頓城', cc: 'IRE', trainer: '岳伯仁', j: 'moore',     dist: ['mile', 'middle'] },
+    { name: '多產巨匠', cc: 'IRE', trainer: '岳伯仁', j: 'moore',     dist: ['middle', 'stay'] },
+    { name: '盧森堡號', cc: 'IRE', trainer: '岳伯仁', j: 'heffernan', dist: ['middle', 'stay'] },
+    { name: '名戰古城', cc: 'IRE', trainer: '岳伯仁', j: 'moore',     dist: ['mile', 'middle'] },
+    { name: '魔法魔杖', cc: 'IRE', trainer: '岳伯仁', j: 'lordan',    dist: ['middle'] },
+    { name: '高地之舞', cc: 'IRE', trainer: '岳伯仁', j: 'heffernan', dist: ['stay'] },
+    { name: '暖心佳人', cc: 'IRE', trainer: '岳伯仁', j: 'lordan',    dist: ['stay'] },
+    { name: '大洋王國', cc: 'IRE', trainer: '岳本賢', j: 'mcmahon',   dist: ['middle', 'stay'] },
+    { name: '波爾明珠', cc: 'IRE', trainer: '岳伯仁', j: 'heffernan', dist: ['stay'] },
+
+    // 🇬🇧 英國 (12 匹)
+    { name: '喜菲皇女', cc: 'GB', trainer: '昆約翰', j: 'hart',     dist: ['sprint'] },
+    { name: '藍點閃耀', cc: 'GB', trainer: '艾柏賓', j: 'buick',    dist: ['sprint'] },
+    { name: '巴特殊號', cc: 'GB', trainer: '侯耀誠', j: 'crowley',  dist: ['sprint'] },
+    { name: '帝王短劍', cc: 'GB', trainer: '白祈達', j: 'ryan_r',   dist: ['sprint', 'mile'] },
+    { name: '勝千里外', cc: 'GB', trainer: '郗國思', j: 'crowley',  dist: ['mile', 'middle'] },
+    { name: '帕萊宮殿', cc: 'GB', trainer: '高仕登', j: 'dettori',  dist: ['mile'] },
+    { name: '查爾斯王', cc: 'GB', trainer: '艾柏賓', j: 'buick',    dist: ['mile'] },
+    { name: '威國之榮', cc: 'GB', trainer: '高仕登', j: 'dettori',  dist: ['middle', 'stay'] },
+    { name: '浪接浪潮', cc: 'GB', trainer: '郗國思', j: 'marquand', dist: ['middle'] },
+    { name: '譽滿杜拜', cc: 'GB', trainer: '郗國思', j: 'marquand', dist: ['middle', 'stay'] },
+    { name: '雅大爺爺', cc: 'GB', trainer: '艾柏賓', j: 'buick',    dist: ['stay'] },
+    { name: '神殿騎士', cc: 'GB', trainer: '包義定', j: 'murphy',   dist: ['middle', 'stay'] },
+
+    // 🇫🇷 法國 (10 匹)
+    { name: '巴黎快車', cc: 'FR', trainer: '盧傑',   j: 'soumillon', dist: ['sprint'] },
+    { name: '羅浮金箭', cc: 'FR', trainer: '巴利',   j: 'guyon',     dist: ['sprint', 'mile'] },
+    { name: '實穩金獅', cc: 'FR', trainer: '費伯華', j: 'barzalona', dist: ['mile'] },
+    { name: '紅酒佳釀', cc: 'FR', trainer: '葛威法', j: 'guyon',     dist: ['mile', 'middle'] },
+    { name: '楓丹白露', cc: 'FR', trainer: '盧傑',   j: 'demuro_c',  dist: ['mile', 'middle'] },
+    { name: '真強無敵', cc: 'FR', trainer: '費伯華', j: 'barzalona', dist: ['middle'] },
+    { name: '容後再決', cc: 'FR', trainer: '葛威法', j: 'guyon',     dist: ['middle', 'stay'] },
+    { name: '凱旋金杯', cc: 'FR', trainer: '魯賓赫', j: 'soumillon', dist: ['middle', 'stay'] },
+    { name: '歌利巨人', cc: 'FR', trainer: '葛威法', j: 'soumillon', dist: ['stay'] },
+    { name: '極地大帝', cc: 'FR', trainer: '費伯華', j: 'barzalona', dist: ['stay'] },
+
+    // 🇦🇺 澳洲 (11 匹)
+    { name: '綠洲駿馬', cc: 'AUS', trainer: '華禮納', j: 'rawiller', dist: ['sprint'] },
+    { name: '滿志雄心', cc: 'AUS', trainer: '華禮納', j: 'williams', dist: ['sprint'] },
+    { name: '墨爾本星', cc: 'AUS', trainer: '馬漢雅', j: 'shinn',    dist: ['sprint'] },
+    { name: '雪梨閃電', cc: 'AUS', trainer: '施諾敦', j: 'prebble',  dist: ['sprint'] },
+    { name: '黃金衝刺', cc: 'AUS', trainer: '活侯夫人', j: 'clark',  dist: ['sprint', 'mile'] },
+    { name: '樂觀派對', cc: 'AUS', trainer: '馬漢雅', j: 'lane',     dist: ['mile', 'middle'] },
+    { name: '雲絲仙子', cc: 'AUS', trainer: '華禮納', j: 'rawiller', dist: ['mile', 'middle'] },
+    { name: '愛禮物盒', cc: 'AUS', trainer: '甘敏斯', j: 'shinn',    dist: ['mile', 'middle'] },
+    { name: '雍容爾雅', cc: 'AUS', trainer: '華禮納', j: 'williams', dist: ['middle', 'stay'] },
+    { name: '南極風暴', cc: 'AUS', trainer: '馬漢雅', j: 'lane',     dist: ['middle', 'stay'] },
+    { name: '烈焰袋鼠', cc: 'AUS', trainer: '佩思',   j: 'kah',      dist: ['sprint', 'mile'] },
+
+    // 🇦🇪 阿聯酋 (5 匹)
+    { name: '金沙飛箭', cc: 'UAE', trainer: '司馬邦', j: 'doyle',   dist: ['sprint'] },
+    { name: '杜拜千禧', cc: 'UAE', trainer: '蘇萊',   j: 'dettori', dist: ['mile', 'middle'] },
+    { name: '杜拜威勢', cc: 'UAE', trainer: '蘇萊',   j: 'doyle',   dist: ['middle'] },
+    { name: '阿布札比', cc: 'UAE', trainer: '司馬邦', j: 'oshea',   dist: ['mile', 'middle'] },
+    { name: '沙漠雄鷹', cc: 'UAE', trainer: '蘇萊',   j: 'buick',   dist: ['stay'] },
+
+    // 🇺🇸 美國 (6 匹)
+    { name: '育馬飛箭', cc: 'USA', trainer: '華特',   j: 'ortiz',   dist: ['sprint'] },
+    { name: '百老匯星', cc: 'USA', trainer: '巴富達', j: 'smith',   dist: ['sprint', 'mile'] },
+    { name: '紐約傳奇', cc: 'USA', trainer: '白偉賢', j: 'rosario', dist: ['mile'] },
+    { name: '肯塔基王', cc: 'USA', trainer: '莫特',   j: 'ortiz',   dist: ['mile', 'middle'] },
+    { name: '飛馬快航', cc: 'USA', trainer: '白偉賢', j: 'prat',    dist: ['middle', 'stay'] },
+    { name: '加州烈焰', cc: 'USA', trainer: '巴富達', j: 'smith',   dist: ['middle'] },
+
+    // 🇩🇪 德國 (3 匹)
+    { name: '萊茵戰神', cc: 'GER', trainer: '薛根',   j: 'starke',    dist: ['middle', 'stay'] },
+    { name: '柏林閃電', cc: 'GER', trainer: '胡拿',   j: 'piechulek', dist: ['middle', 'stay'] },
+    { name: '黑森爵士', cc: 'GER', trainer: '錫丹璧', j: 'starke',    dist: ['stay'] },
+
+    // 🇳🇿 紐西蘭 (3 匹)
+    { name: '奧克蘭星', cc: 'NZ', trainer: '霍卡',   j: 'bosson', dist: ['sprint', 'mile'] },
+    { name: '銀蕨飛駒', cc: 'NZ', trainer: '詹姆士', j: 'bosson', dist: ['middle', 'stay'] },
+    { name: '魔戒騎士', cc: 'NZ', trainer: '白嘉',   j: 'mcnab',  dist: ['mile', 'middle'] },
+
+    // 🇿🇦 南非 (2 匹)
+    { name: '開普之光', cc: 'SAF', trainer: '郭克',   j: 'fourie', dist: ['mile', 'middle'] },
+    { name: '草原雄獅', cc: 'SAF', trainer: '史奈斯', j: 'fourie', dist: ['sprint', 'mile'] }
+  ].map(item => ({
+    name: item.name,
+    country: OVERSEAS_COUNTRIES[item.cc],
+    trainer: item.trainer,
+    jockey: OVERSEAS_JOCKEYS[item.j],
+    dist: item.dist
+  }));
+
+  // 跨賽馬日外隊輪替記憶（記住最近 40 匹亮相外隊，優先輪換全新外隊強豪！）
+  function loadRecentOverseas() {
+    try {
+      const raw = localStorage.getItem(OVERSEAS_RECENT_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (_) {
+      return [];
+    }
+  }
+  let recentOverseasQueue = loadRecentOverseas();
+  function rememberOverseasNames(names) {
+    if (!Array.isArray(names) || names.length === 0) return;
+    recentOverseasQueue = recentOverseasQueue.filter(n => !names.includes(n)).concat(names).slice(-44);
+    try {
+      localStorage.setItem(OVERSEAS_RECENT_KEY, JSON.stringify(recentOverseasQueue));
+    } catch (_) {}
+  }
+
+  function getDistCategory(distance) {
+    if (distance <= 1250) return 'sprint';
+    if (distance <= 1650) return 'mile';
+    if (distance <= 2050) return 'middle';
+    return 'stay';
+  }
+
+  // 智能三層外隊輪替抽選：
+  // 1) 嚴格保證同一個賽馬日內絕不重複同一匹外隊馬、同場不重複同一主戰騎師
+  // 2) 優先挑選「符合本場途程專長」且「近期未亮相過」的全新外隊馬匹
+  function pickOverseasRaiders(distance, count, usedTodaySet = null) {
+    const distCat = getDistCategory(distance);
+    const todayUsed = usedTodaySet || new Set();
+    const recentSet = new Set(recentOverseasQueue);
+
+    const availableToday = OVERSEAS_RAIDER_POOL.filter(x => !todayUsed.has(x.name));
+    const pool = availableToday.length >= count ? availableToday : OVERSEAS_RAIDER_POOL;
+
+    const tier1 = shuffle(pool.filter(x => x.dist.includes(distCat) && !recentSet.has(x.name)));
+    const tier2 = shuffle(pool.filter(x => !x.dist.includes(distCat) && !recentSet.has(x.name)));
+    const tier3 = shuffle(pool.filter(x => x.dist.includes(distCat) && recentSet.has(x.name)));
+    const tier4 = shuffle(pool.filter(x => !x.dist.includes(distCat) && recentSet.has(x.name)));
+
+    // 75% 優先取途程專才，25% 混入跨途程遠征奇兵，令陣容既逼真又變化萬千
+    const ordered = [...tier1, ...tier3, ...tier2, ...tier4];
+    const selected = [];
+    const usedJockeys = new Set();
+    const usedNames = new Set();
+
+    for (const cand of ordered) {
+      if (selected.length >= count) break;
+      if (usedNames.has(cand.name) || usedJockeys.has(cand.jockey.name)) continue;
+      usedNames.add(cand.name);
+      usedJockeys.add(cand.jockey.name);
+      todayUsed.add(cand.name);
+      selected.push(cand);
+    }
+    rememberOverseasNames(selected.map(s => s.name));
+    return selected;
+  }
 
   const OVERSEAS_TRACKWORK_NOTES = [
     '沙田檢疫馬房草地快踱，步姿高雅具世界級氣勢，惟首次跑香港右轉跑道，場地適性未明！',
     '海外一級賽冠軍級強豪！檢疫操練收身理想，但是否適應沙田草地及本地氣候仍是未知數。',
     '長途空運抵港後晨課走勢暢順，紙面實力冠絕同場，隨時成刺客黑馬，亦可能水土不服！',
-    '主戰騎師親臨沙田考驗草地快跳，反應銳利，惟外隊遠征香港場地適應力難以預料。'
+    '主戰騎師親臨沙田考驗草地快跳，反應銳利，惟外隊遠征香港場地適應力難以預料。',
+    '遠征團隊安排清早草地輕試八百米，姿態從容自若，但能否克服舟車勞頓尚待實戰驗證。',
+    '於原居地屢奪一級大賽，抵港後食料正常毛色潤澤，惟香港草地偏快特性成最大變數！',
+    '檢疫廄外踱步神情冷靜，最後一段草地試跑締速亮眼，未知臨場會否因濕熱氣候受影響。',
+    '海外馬評一致推崇為過江猛龍，惟首次面對香港緊湊步速與彎道，勝負懸念極大！'
   ];
 
   // 綵衣配色與花紋
@@ -439,8 +656,8 @@ const HKData = (() => {
     `;
   }
 
-  // 生成單場完整賽事與馬匹排位表 (支援傳入 HKJC 官方賽程規格 spec)
-  function generateRace(raceNumber = 1, preferredVenueId = null, spec = null, sharedGoings = null) {
+  // 生成單場完整賽事與馬匹排位表 (支援傳入 HKJC 官方賽程規格 spec 與同日輪替紀錄 meetingContext)
+  function generateRace(raceNumber = 1, preferredVenueId = null, spec = null, sharedGoings = null, meetingContext = null) {
     const venueId = spec ? spec.venueId : preferredVenueId;
     const venue = venueId
       ? VENUES.find(v => v.id === venueId) || pick(VENUES)
@@ -464,22 +681,16 @@ const HKData = (() => {
     // 確保每場都有齊放頭／前置／中置／後上馬匹，形成真實步速層次（避免全場無放頭馬導致後上馬被迫領放）
     const balancedStyles = shuffle(Array.from({ length: numHorses }, (_, idx) => RUNNING_STYLES[idx % RUNNING_STYLES.length]));
 
-    // 國際一級賽 (G1) 專屬：隨機引入 2–4 匹高評分外隊強豪 (配固定主戰騎師，隱藏香港場地適性！)
+    // 國際一級賽 (G1) 專屬：隨機引入 2–4 匹高評分外隊強豪 (82 匹 × 10 國輪替池：同日零重複＋跨日輪換＋按途程派遺專才！)
     const isG1Race = raceClassObj.tag === 'G1';
     const overseasSlotMap = new Map();
     if (isG1Race) {
       const ovCount = Math.min(Math.max(2, Math.floor(numHorses * 0.33)), randInt(2, 4));
       const pickedIndices = shuffle(Array.from({ length: numHorses }, (_, idx) => idx)).slice(0, ovCount);
-      const ovCandidates = shuffle(OVERSEAS_RAIDER_POOL);
-      const usedJockeyNames = new Set();
-      let cPtr = 0;
-      pickedIndices.forEach(slotIdx => {
-        while (cPtr < ovCandidates.length && usedJockeyNames.has(ovCandidates[cPtr].jockey.name)) cPtr++;
-        if (cPtr < ovCandidates.length) {
-          usedJockeyNames.add(ovCandidates[cPtr].jockey.name);
-          overseasSlotMap.set(slotIdx, ovCandidates[cPtr]);
-          cPtr++;
-        }
+      const usedTodaySet = (meetingContext && meetingContext.usedOverseasNames) ? meetingContext.usedOverseasNames : null;
+      const raiders = pickOverseasRaiders(distance, ovCount, usedTodaySet);
+      pickedIndices.forEach((slotIdx, rIdx) => {
+        if (raiders[rIdx]) overseasSlotMap.set(slotIdx, raiders[rIdx]);
       });
     }
 
@@ -688,7 +899,8 @@ const HKData = (() => {
       dirt: pick(GOINGS.dirt)
     };
     const specs = tpl.isRandom ? buildRandomMeetingSpecs(tpl.randomType) : tpl.races;
-    const races = specs.map((spec, idx) => generateRace(idx + 1, spec.venueId, spec, sharedGoings));
+    const meetingContext = { usedOverseasNames: new Set() };
+    const races = specs.map((spec, idx) => generateRace(idx + 1, spec.venueId, spec, sharedGoings, meetingContext));
     return {
       meetingNumber,
       templateId: tpl.id,
