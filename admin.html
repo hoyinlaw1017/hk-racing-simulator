@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#062b21" />
+  <title>香江駿馬｜網頁後台控制台</title>
+  <link rel="stylesheet" href="css/admin.css?v=26" />
+</head>
+<body>
+  <!-- ==================== 登入驗證畫面 (密碼：admin) ==================== -->
+  <div id="admin-login-screen" class="login-screen">
+    <div class="login-card">
+      <div class="login-emblem">🔐</div>
+      <h1>香江駿馬・後台控制台</h1>
+      <p class="login-sub">管理賽事日、所有馬匹及匯入修改遊玩記錄</p>
+      <form id="admin-login-form" class="login-form" autocomplete="off">
+        <label for="admin-pwd-input">管理員密碼</label>
+        <input
+          type="password"
+          id="admin-pwd-input"
+          placeholder="請輸入管理員密碼"
+          autofocus
+          required
+        />
+        <div id="admin-login-error" class="login-error hidden">❌ 密碼錯誤，請重新輸入！</div>
+        <button type="submit" class="btn-gold btn-lg btn-block">🔓 登入控制台</button>
+      </form>
+      <a href="index.html" class="back-game-link">← 返回《香江駿馬》遊戲主頁</a>
+    </div>
+  </div>
+
+  <!-- ==================== 後台主介面 (僅限兩大指定功能) ==================== -->
+  <div id="admin-app" class="admin-app hidden">
+    <header class="admin-topbar">
+      <div class="admin-brand">
+        <span class="brand-icon">⚙️</span>
+        <div>
+          <h2>香江駿馬・後台控制台</h2>
+          <span class="brand-sub">賽事日／馬匹管理 ＆ 遊玩記錄匯入修改</span>
+        </div>
+      </div>
+
+      <nav class="admin-main-tabs" role="tablist">
+        <button type="button" class="main-tab active" data-maintab="meetings-horses">
+          📅 管理賽事日及所有馬匹
+        </button>
+        <button type="button" class="main-tab" data-maintab="records">
+          💾 匯入與修改遊玩記錄
+        </button>
+      </nav>
+
+      <div class="admin-top-actions">
+        <a href="index.html" class="btn-secondary btn-sm" style="text-decoration:none">🏇 返回遊戲</a>
+        <button type="button" id="btn-admin-logout" class="btn-danger-outline btn-sm">🔒 登出</button>
+      </div>
+    </header>
+
+    <div id="admin-toast" class="admin-toast hidden"></div>
+
+    <main class="admin-main">
+      <!-- ==================== 功能 1：管理賽事日及所有馬匹 ==================== -->
+      <section id="panel-meetings-horses" class="admin-section active">
+        <div class="sub-tabs-bar">
+          <div class="sub-tabs">
+            <button type="button" class="sub-tab active" data-subtab="meetings">📅 賽事日範本</button>
+            <button type="button" class="sub-tab" data-subtab="overseas">🌍 國際外隊馬匹 (<span id="cnt-overseas">0</span>)</button>
+            <button type="button" class="sub-tab" data-subtab="local">🐎 本地香港馬匹 (<span id="cnt-local">0</span>)</button>
+            <button type="button" class="sub-tab" data-subtab="live">🏁 當前賽日出賽馬匹</button>
+          </div>
+          <div class="sub-tabs-right">
+            <button type="button" id="btn-reset-all-data" class="btn-danger-outline btn-sm">↩️ 還原全部預設值</button>
+          </div>
+        </div>
+
+        <!-- 1A. 賽事日範本管理 -->
+        <div id="subpanel-meetings" class="subpanel active">
+          <div class="split-layout">
+            <aside class="card list-sidebar">
+              <div class="card-head">
+                <h3>📅 賽事日列表</h3>
+                <button type="button" id="btn-add-meeting" class="btn-gold btn-xs">➕ 新增</button>
+              </div>
+              <div id="meeting-list" class="meeting-list"></div>
+            </aside>
+
+            <div class="card editor-pane" id="meeting-editor-pane">
+              <div class="card-head">
+                <h3 id="meeting-editor-title">編輯賽事日</h3>
+                <div class="head-actions">
+                  <button type="button" id="btn-save-meetings" class="btn-gold btn-sm">💾 儲存賽事日設定</button>
+                  <button type="button" id="btn-delete-meeting" class="btn-danger-outline btn-sm">🗑️ 刪除此賽事日</button>
+                </div>
+              </div>
+
+              <div class="form-grid-4">
+                <div class="field">
+                  <label>賽事日 ID</label>
+                  <input type="text" id="m-edit-id" />
+                </div>
+                <div class="field">
+                  <label>賽事日名稱</label>
+                  <input type="text" id="m-edit-name" />
+                </div>
+                <div class="field">
+                  <label>場地標籤</label>
+                  <input type="text" id="m-edit-venueLabel" placeholder="例如：沙田日賽" />
+                </div>
+                <div class="field">
+                  <label>時段 / 類型</label>
+                  <select id="m-edit-type">
+                    <option value="day">☀️ 日賽（固定賽程）</option>
+                    <option value="night">🌃 夜賽（固定賽程）</option>
+                    <option value="random_st">🎲 沙田隨機賽日</option>
+                    <option value="random_hv">🎲 跑馬地隨機夜賽</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="field" style="margin-top:10px">
+                <label>賽事日簡介</label>
+                <input type="text" id="m-edit-desc" />
+              </div>
+
+              <div id="meeting-races-section" class="races-section">
+                <div class="races-head">
+                  <h4>🏁 場次編排（共 <span id="m-race-count">0</span> 場）</h4>
+                  <button type="button" id="btn-add-race-row" class="btn-primary btn-xs">➕ 新增場次</button>
+                </div>
+                <div class="table-scroll">
+                  <table class="admin-table">
+                    <thead>
+                      <tr>
+                        <th style="width:46px">#</th>
+                        <th style="width:76px">時間</th>
+                        <th style="min-width:150px">賽事名稱</th>
+                        <th style="width:128px">馬場跑道</th>
+                        <th style="width:86px">途程(m)</th>
+                        <th style="width:122px">班次 / 級別</th>
+                        <th style="width:120px">評分範圍</th>
+                        <th style="width:118px">總獎金($)</th>
+                        <th style="width:54px">刪</th>
+                      </tr>
+                    </thead>
+                    <tbody id="m-races-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div id="meeting-random-notice" class="info-banner hidden">
+                🎲 此為隨機賽程日範本，每次開賽日系統會自動隨機抽籤 8 場賽事（更改「時段 / 類型」為日賽或夜賽即可自訂固定場次）。
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 1B. 國際外隊馬匹庫管理 -->
+        <div id="subpanel-overseas" class="subpanel hidden">
+          <div class="card">
+            <div class="card-head">
+              <h3>🌍 國際一級賽 (G1) 外隊馬匹管理</h3>
+              <div class="head-actions">
+                <button type="button" id="btn-save-overseas" class="btn-gold btn-sm">💾 儲存外隊馬匹庫</button>
+                <button type="button" id="btn-reset-overseas" class="btn-secondary btn-sm">↩️ 還原預設外隊</button>
+              </div>
+            </div>
+
+            <!-- 新增外隊馬匹列 -->
+            <div class="add-bar">
+              <input type="text" id="ov-add-name" placeholder="新外隊馬名 (如：黃金巨匠)" maxlength="12" />
+              <select id="ov-add-cc"></select>
+              <input type="text" id="ov-add-trainer" placeholder="練馬師 (如：池江泰壽)" maxlength="12" />
+              <input type="text" id="ov-add-jockey" list="ov-jockey-datalist" placeholder="主戰騎師 (可選或自訂)" maxlength="12" />
+              <datalist id="ov-jockey-datalist"></datalist>
+              <div class="dist-checks" id="ov-add-dists">
+                <label><input type="checkbox" value="sprint" />短途</label>
+                <label><input type="checkbox" value="mile" checked />一哩</label>
+                <label><input type="checkbox" value="middle" checked />中距</label>
+                <label><input type="checkbox" value="stay" />長途</label>
+              </div>
+              <button type="button" id="btn-add-overseas" class="btn-primary btn-sm">➕ 新增外隊馬</button>
+            </div>
+
+            <!-- 篩選列 -->
+            <div class="filter-bar">
+              <input type="text" id="ov-filter-q" placeholder="🔍 搜尋馬名 / 練馬師 / 騎師..." />
+              <select id="ov-filter-cc">
+                <option value="">全部國家/地區</option>
+              </select>
+              <select id="ov-filter-dist">
+                <option value="">全部途程專長</option>
+                <option value="sprint">短途 (≤1200m)</option>
+                <option value="mile">一哩 (1400-1600m)</option>
+                <option value="middle">中距離 (1800-2000m)</option>
+                <option value="stay">長途 (2200-2400m)</option>
+              </select>
+              <span class="filter-count" id="ov-filter-count">顯示 0 匹</span>
+            </div>
+
+            <div class="table-scroll tall-table">
+              <table class="admin-table">
+                <thead>
+                  <tr>
+                    <th style="width:44px">#</th>
+                    <th style="min-width:120px">馬名</th>
+                    <th style="width:125px">代表國家/地區</th>
+                    <th style="min-width:110px">練馬師</th>
+                    <th style="min-width:125px">固定主戰騎師</th>
+                    <th style="min-width:210px">擅跑途程</th>
+                    <th style="width:54px">刪</th>
+                  </tr>
+                </thead>
+                <tbody id="ov-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- 1C. 本地香港馬匹庫管理 -->
+        <div id="subpanel-local" class="subpanel hidden">
+          <div class="card">
+            <div class="card-head">
+              <h3>🐎 本地香港馬匹庫管理（至少需保留 12 匹）</h3>
+              <div class="head-actions">
+                <button type="button" id="btn-save-local" class="btn-gold btn-sm">💾 儲存本地馬匹庫</button>
+                <button type="button" id="btn-reset-local" class="btn-secondary btn-sm">↩️ 還原預設本地馬</button>
+              </div>
+            </div>
+
+            <div class="add-bar">
+              <input type="text" id="local-add-name" placeholder="輸入新本地馬名（如：香江飛龍）" maxlength="12" />
+              <button type="button" id="btn-add-local" class="btn-primary btn-sm">➕ 新增本地馬匹</button>
+              <input type="text" id="local-filter-q" placeholder="🔍 搜尋本地馬名..." style="margin-left:auto" />
+            </div>
+
+            <div id="local-horses-grid" class="local-horses-grid"></div>
+          </div>
+        </div>
+
+        <!-- 1D. 當前進行中賽日出賽馬匹即時編輯 -->
+        <div id="subpanel-live" class="subpanel hidden">
+          <div class="card">
+            <div class="card-head">
+              <h3>🏁 當前瀏覽器進行中賽日・出賽馬匹即時修改</h3>
+              <div class="head-actions">
+                <button type="button" id="btn-reload-live" class="btn-secondary btn-sm">🔄 重新讀取</button>
+                <button type="button" id="btn-save-live" class="btn-gold btn-sm">💾 套用至進行中賽事</button>
+              </div>
+            </div>
+
+            <div id="live-empty-msg" class="info-banner hidden">
+              尚未偵測到進行中的本機賽日存檔。請先打開一次遊戲主頁，或於「💾 匯入與修改遊玩記錄」寫入存檔後再刷新此頁。
+            </div>
+
+            <div id="live-editor-body" class="hidden">
+              <div class="live-race-selector-bar">
+                <div>
+                  <strong id="live-meeting-title">-</strong>
+                  <span class="muted" id="live-meeting-sub"></span>
+                </div>
+                <div class="live-race-pick">
+                  <label for="live-race-select">選擇場次：</label>
+                  <select id="live-race-select"></select>
+                </div>
+              </div>
+
+              <div class="form-grid-4" style="margin-bottom:12px">
+                <div class="field">
+                  <label>本場賽事名稱</label>
+                  <input type="text" id="live-r-name" />
+                </div>
+                <div class="field">
+                  <label>途程 (米)</label>
+                  <input type="number" id="live-r-dist" step="50" min="1000" max="2400" />
+                </div>
+                <div class="field">
+                  <label>總獎金 ($)</label>
+                  <input type="number" id="live-r-prize" step="10000" min="100000" />
+                </div>
+                <div class="field">
+                  <label>場地掛牌</label>
+                  <select id="live-r-going"></select>
+                </div>
+              </div>
+
+              <div class="table-scroll tall-table">
+                <table class="admin-table compact">
+                  <thead>
+                    <tr>
+                      <th>號</th>
+                      <th style="min-width:110px">馬名</th>
+                      <th>檔</th>
+                      <th>評分</th>
+                      <th>磅</th>
+                      <th>跑法</th>
+                      <th>沙圈狀態</th>
+                      <th>速度</th>
+                      <th>耐力</th>
+                      <th>爆發</th>
+                      <th>出閘</th>
+                      <th>獨贏</th>
+                      <th>外隊／隱藏適性</th>
+                      <th>買起價($)</th>
+                    </tr>
+                  </thead>
+                  <tbody id="live-horses-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 功能 2：匯入與修改遊玩記錄 ==================== -->
+      <section id="panel-records" class="admin-section hidden">
+        <div class="card import-zone-card">
+          <div class="card-head">
+            <h3>💾 匯入遊玩記錄並進行修改</h3>
+            <div class="head-actions">
+              <button type="button" id="btn-load-browser-save" class="btn-primary btn-sm">📥 讀取目前瀏覽器遊玩記錄</button>
+              <button type="button" id="btn-pick-record-file" class="btn-gold btn-sm">📂 匯入記錄檔案 (.hksave.json / .hkrace.json)</button>
+            </div>
+          </div>
+
+          <div id="record-dropzone" class="dropzone">
+            <div class="dropzone-icon">📂</div>
+            <div class="dropzone-text">
+              將 <code>.hksave.json</code> 遊戲存檔或 <code>.hkrace.json</code> 賽事記錄檔拖放至此處，或點擊上方按鈕匯入／直接讀取本機存檔
+            </div>
+            <input type="file" id="record-file-input" accept=".json,.hksave.json,.hkrace.json,application/json" class="hidden" />
+          </div>
+        </div>
+
+        <!-- 2A. 遊戲存檔 (.hksave.json / 本機存檔) 編輯器 -->
+        <div id="save-record-editor" class="hidden">
+          <div class="card" style="margin-top:14px">
+            <div class="card-head">
+              <div>
+                <h3>👤 玩家檔案與生涯數據修改</h3>
+                <span class="muted" id="save-source-label">來源：-</span>
+              </div>
+              <div class="head-actions">
+                <button type="button" id="btn-apply-save-browser" class="btn-primary btn-sm">💾 寫入本機瀏覽器（立即生效）</button>
+                <button type="button" id="btn-export-modified-save" class="btn-gold btn-sm">⬇️ 匯出修改後存檔 (.hksave.json)</button>
+              </div>
+            </div>
+
+            <div class="form-grid-4">
+              <div class="field">
+                <label>💰 戶口結餘 ($)</label>
+                <input type="number" id="rec-balance" min="0" step="100" />
+              </div>
+              <div class="field">
+                <label>📅 累計賽馬日數</label>
+                <input type="number" id="rec-raceNumber" min="1" step="1" />
+              </div>
+              <div class="field">
+                <label>🏆 騎師累計頭馬數（≥3 可受外隊邀約）</label>
+                <input type="number" id="rec-jockeyWins" min="0" step="1" />
+              </div>
+              <div class="field">
+                <label>🏇 騎師總出賽場次</label>
+                <input type="number" id="rec-jockeyRides" min="0" step="1" />
+              </div>
+              <div class="field">
+                <label>🥉 騎師入三甲次數</label>
+                <input type="number" id="rec-jockeyPlaces" min="0" step="1" />
+              </div>
+              <div class="field">
+                <label>💵 騎師累計獎金 ($)</label>
+                <input type="number" id="rec-jockeyEarnings" min="0" step="100" />
+              </div>
+              <div class="field">
+                <label>🎫 公眾投注總注額 ($)</label>
+                <input type="number" id="rec-betTotalStake" min="0" step="10" />
+              </div>
+              <div class="field">
+                <label>📈 公眾投注總派彩 ($)</label>
+                <input type="number" id="rec-betTotalReturn" min="0" step="10" />
+              </div>
+            </div>
+
+            <!-- 內嵌賽日進度修改 (如有 session) -->
+            <div id="rec-session-box" class="session-edit-box hidden">
+              <h4>🗓️ 存檔內附賽馬日進度</h4>
+              <div class="form-grid-4">
+                <div class="field">
+                  <label>當前遊玩模式</label>
+                  <select id="rec-sess-mode">
+                    <option value="betting">🎫 公眾下注模式</option>
+                    <option value="jockey">🏇 騎師下場騎馬</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>目前場次（第 1–8 場）</label>
+                  <select id="rec-sess-raceIdx"></select>
+                </div>
+                <div class="field">
+                  <label>當前賽日範本</label>
+                  <input type="text" id="rec-sess-meetingName" readonly />
+                </div>
+                <div class="field">
+                  <label>未結算注單／過關單</label>
+                  <div class="inline-stat-action">
+                    <span id="rec-sess-tickets-info">-</span>
+                    <button type="button" id="btn-clear-sess-tickets" class="btn-danger-outline btn-xs">清空注單</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 歷史戰績紀錄表編輯 -->
+          <div class="card" style="margin-top:14px">
+            <div class="card-head">
+              <h3>📜 歷史遊玩戰績紀錄（共 <span id="rec-history-count">0</span> 條）</h3>
+              <div class="head-actions">
+                <button type="button" id="btn-add-history-row" class="btn-primary btn-xs">➕ 新增紀錄</button>
+                <button type="button" id="btn-clear-history" class="btn-danger-outline btn-xs">🧹 清空歷史</button>
+              </div>
+            </div>
+
+            <div class="table-scroll">
+              <table class="admin-table">
+                <thead>
+                  <tr>
+                    <th style="width:44px">#</th>
+                    <th style="width:110px">模式</th>
+                    <th style="min-width:165px">場次標題</th>
+                    <th style="min-width:250px">詳細紀錄內容</th>
+                    <th style="width:120px">淨盈虧 ($)</th>
+                    <th style="width:54px">刪</th>
+                  </tr>
+                </thead>
+                <tbody id="rec-history-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- 2B. 賽事回放記錄檔 (.hkrace.json) 編輯器 -->
+        <div id="replay-record-editor" class="hidden">
+          <div class="card" style="margin-top:14px">
+            <div class="card-head">
+              <div>
+                <h3>🎞️ 賽事回放記錄檔修改 (.hkrace.json)</h3>
+                <span class="muted" id="replay-source-label">來源：-</span>
+              </div>
+              <div class="head-actions">
+                <button type="button" id="btn-export-modified-replay" class="btn-gold btn-sm">⬇️ 匯出修改後賽事檔 (.hkrace.json)</button>
+              </div>
+            </div>
+
+            <div class="form-grid-4">
+              <div class="field">
+                <label>賽馬日名稱</label>
+                <input type="text" id="rep-meetingName" />
+              </div>
+              <div class="field">
+                <label>場次編號</label>
+                <input type="number" id="rep-raceNumber" min="1" max="12" />
+              </div>
+              <div class="field">
+                <label>賽事名稱</label>
+                <input type="text" id="rep-raceName" />
+              </div>
+              <div class="field">
+                <label>途程 (米)</label>
+                <input type="number" id="rep-distance" step="50" min="1000" max="2400" />
+              </div>
+            </div>
+
+            <h4 style="margin:14px 0 8px;color:#fde68a;font-size:0.9rem">🏆 賽事名次紀錄</h4>
+            <div class="table-scroll">
+              <table class="admin-table">
+                <thead>
+                  <tr>
+                    <th style="width:58px">名次</th>
+                    <th style="width:68px">馬號</th>
+                    <th style="min-width:140px">馬名</th>
+                    <th style="min-width:130px">騎師</th>
+                    <th style="width:110px">完成時間</th>
+                    <th style="width:110px">距離</th>
+                  </tr>
+                </thead>
+                <tbody id="rep-results-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="js/data.js?v=26"></script>
+  <script src="js/admin.js?v=26"></script>
+</body>
+</html>

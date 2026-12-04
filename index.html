@@ -6,7 +6,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="theme-color" content="#062b21" />
   <title>香江駿馬｜香港賽馬模擬遊戲 (騎師模式 & 公眾下注)</title>
-  <link rel="stylesheet" href="css/style.css?v=25" />
+  <link rel="stylesheet" href="css/style.css?v=26" />
 </head>
 <body>
   <!-- 頂部導覽列 -->
@@ -62,6 +62,7 @@
       <button id="btn-history" class="btn-icon-text" title="遊戲存檔備份還原與個人戰績紀錄">💾 存檔/紀錄</button>
       <button id="btn-voice-toggle" class="btn-icon-text active-pill" title="開啟/關閉廣東話現場旁述">🎙️ 旁述開</button>
       <button id="btn-sound" class="btn-icon" title="開啟/關閉音效">🔊</button>
+      <a href="admin.html" id="btn-admin-console" class="btn-icon" title="管理員後台控制台" style="text-decoration:none;display:inline-flex;align-items:center;justify-content:center">⚙️</a>
     </div>
   </header>
 
@@ -927,14 +928,14 @@
 
   <!-- 載入 MQTT.js (WSS 跨網絡實時聯機，免 NAT/防火牆阻擋) 與遊戲模組 -->
   <script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js" onerror="var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js';document.head.appendChild(s);"></script>
-  <script src="js/data.js?v=25"></script>
-  <script src="js/audio.js?v=25"></script>
-  <script src="js/commentary.js?v=25"></script>
-  <script src="js/betting.js?v=25"></script>
-  <script src="js/engine.js?v=25"></script>
-  <script src="js/renderer.js?v=25"></script>
-  <script src="js/replay.js?v=25"></script>
-  <script src="js/multiplayer.js?v=25"></script>
-  <script src="js/app.js?v=25"></script>
+  <script src="js/data.js?v=26"></script>
+  <script src="js/audio.js?v=26"></script>
+  <script src="js/commentary.js?v=26"></script>
+  <script src="js/betting.js?v=26"></script>
+  <script src="js/engine.js?v=26"></script>
+  <script src="js/renderer.js?v=26"></script>
+  <script src="js/replay.js?v=26"></script>
+  <script src="js/multiplayer.js?v=26"></script>
+  <script src="js/app.js?v=26"></script>
 </body>
 </html>

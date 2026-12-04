@@ -993,18 +993,174 @@ const HKData = (() => {
     return anyFree ? anyFree.number : race.horses[0].number;
   }
 
+  // ==================== 管理員後台設定持久化 (賽事日範本 / 本地馬匹 / 外隊馬匹庫) ====================
+  const ADMIN_CONFIG_KEY = 'hk_racing_admin_config_v1';
+
+  function _clone(obj) {
+    return JSON.parse(JSON.stringify(obj));
+  }
+
+  const DEFAULT_MEETING_TEMPLATES = _clone(MEETING_TEMPLATES);
+  const DEFAULT_HORSE_NAMES = [...HORSE_NAMES];
+  const DEFAULT_OVERSEAS_RAIDER_POOL = OVERSEAS_RAIDER_POOL.map(r => ({
+    name: r.name,
+    cc: r.country ? r.country.code : 'JPN',
+    trainer: r.trainer,
+    jockeyName: r.jockey ? r.jockey.name : '李慕華',
+    jockeyEng: r.jockey ? r.jockey.eng : 'C. Lemaire',
+    jockeySkill: r.jockey ? r.jockey.skill : 93,
+    jockeyWinRate: r.jockey ? r.jockey.winRate : '18.0%',
+    dist: Array.isArray(r.dist) ? [...r.dist] : ['mile', 'middle']
+  }));
+
+  function hydrateOverseasEntry(raw) {
+    if (!raw || !raw.name) return null;
+    const cc = (raw.cc && OVERSEAS_COUNTRIES[raw.cc]) ? raw.cc : (raw.country && raw.country.code && OVERSEAS_COUNTRIES[raw.country.code] ? raw.country.code : 'JPN');
+    const country = OVERSEAS_COUNTRIES[cc];
+    let jockeyObj = null;
+    if (raw.j && OVERSEAS_JOCKEYS[raw.j]) {
+      jockeyObj = { ...OVERSEAS_JOCKEYS[raw.j] };
+    } else if (raw.jockeyName) {
+      const matched = Object.values(OVERSEAS_JOCKEYS).find(x => x.name === raw.jockeyName);
+      if (matched) {
+        jockeyObj = { ...matched };
+      } else {
+        const sk = Math.max(80, Math.min(99, Number(raw.jockeySkill) || 93));
+        jockeyObj = {
+          name: String(raw.jockeyName).trim() || '海外主戰',
+          eng: String(raw.jockeyEng || 'Overseas').trim(),
+          skill: sk,
+          gateSkill: Math.max(80, Math.min(98, sk - 2)),
+          whipSkill: sk,
+          winRate: String(raw.jockeyWinRate || '18.5%'),
+          isOverseasJockey: true
+        };
+      }
+    } else if (raw.jockey && raw.jockey.name) {
+      jockeyObj = { ...raw.jockey, isOverseasJockey: true };
+    } else {
+      jockeyObj = { ...OVERSEAS_JOCKEYS.lemaire };
+    }
+    const dist = Array.isArray(raw.dist) && raw.dist.length > 0
+      ? raw.dist.filter(d => ['sprint', 'mile', 'middle', 'stay'].includes(d))
+      : ['mile', 'middle'];
+    return {
+      name: String(raw.name).trim(),
+      country,
+      trainer: String(raw.trainer || '海外名宿').trim(),
+      jockey: jockeyObj,
+      dist: dist.length > 0 ? dist : ['mile', 'middle']
+    };
+  }
+
+  function applyAdminConfig(cfg) {
+    if (!cfg || typeof cfg !== 'object') return false;
+    if (Array.isArray(cfg.meetingTemplates) && cfg.meetingTemplates.length > 0) {
+      const validTpls = cfg.meetingTemplates.filter(t => t && t.id && t.name);
+      if (validTpls.length > 0) {
+        MEETING_TEMPLATES.splice(0, MEETING_TEMPLATES.length, ..._clone(validTpls));
+      }
+    }
+    if (Array.isArray(cfg.horseNames) && cfg.horseNames.length >= 12) {
+      const cleanNames = Array.from(new Set(cfg.horseNames.map(n => String(n || '').trim()).filter(Boolean)));
+      if (cleanNames.length >= 12) {
+        HORSE_NAMES.splice(0, HORSE_NAMES.length, ...cleanNames);
+      }
+    }
+    if (Array.isArray(cfg.overseasRaiders) && cfg.overseasRaiders.length > 0) {
+      const hydrated = cfg.overseasRaiders.map(hydrateOverseasEntry).filter(Boolean);
+      if (hydrated.length > 0) {
+        OVERSEAS_RAIDER_POOL.splice(0, OVERSEAS_RAIDER_POOL.length, ...hydrated);
+      }
+    }
+    return true;
+  }
+
+  function loadAdminConfig() {
+    try {
+      const raw = localStorage.getItem(ADMIN_CONFIG_KEY);
+      if (!raw) return null;
+      return JSON.parse(raw);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function saveAdminConfig(cfg) {
+    try {
+      const existing = loadAdminConfig() || {};
+      const merged = { ...existing, ...cfg, updatedAt: Date.now() };
+      localStorage.setItem(ADMIN_CONFIG_KEY, JSON.stringify(merged));
+      applyAdminConfig(merged);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function resetAdminConfig(section = 'all') {
+    try {
+      if (section === 'all') {
+        localStorage.removeItem(ADMIN_CONFIG_KEY);
+        MEETING_TEMPLATES.splice(0, MEETING_TEMPLATES.length, ..._clone(DEFAULT_MEETING_TEMPLATES));
+        HORSE_NAMES.splice(0, HORSE_NAMES.length, ...DEFAULT_HORSE_NAMES);
+        OVERSEAS_RAIDER_POOL.splice(0, OVERSEAS_RAIDER_POOL.length, ...DEFAULT_OVERSEAS_RAIDER_POOL.map(hydrateOverseasEntry));
+      } else {
+        const existing = loadAdminConfig() || {};
+        if (section === 'meetings') {
+          delete existing.meetingTemplates;
+          MEETING_TEMPLATES.splice(0, MEETING_TEMPLATES.length, ..._clone(DEFAULT_MEETING_TEMPLATES));
+        } else if (section === 'localHorses') {
+          delete existing.horseNames;
+          HORSE_NAMES.splice(0, HORSE_NAMES.length, ...DEFAULT_HORSE_NAMES);
+        } else if (section === 'overseas') {
+          delete existing.overseasRaiders;
+          OVERSEAS_RAIDER_POOL.splice(0, OVERSEAS_RAIDER_POOL.length, ...DEFAULT_OVERSEAS_RAIDER_POOL.map(hydrateOverseasEntry));
+        }
+        localStorage.setItem(ADMIN_CONFIG_KEY, JSON.stringify(existing));
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function getDefaultAdminConfig() {
+    return {
+      meetingTemplates: _clone(DEFAULT_MEETING_TEMPLATES),
+      horseNames: [...DEFAULT_HORSE_NAMES],
+      overseasRaiders: _clone(DEFAULT_OVERSEAS_RAIDER_POOL)
+    };
+  }
+
+  // 啟動時自動套用後台管理設定 (若存在)
+  const _bootAdminCfg = loadAdminConfig();
+  if (_bootAdminCfg) applyAdminConfig(_bootAdminCfg);
+
   return {
     VENUES,
     MEETING_TEMPLATES,
     GOINGS,
     RACE_CLASSES,
+    HORSE_NAMES,
     JOCKEYS,
+    TRAINERS,
+    PADDOCK_NOTES,
     RUNNING_STYLES,
     OVERSEAS_VETERAN_WINS,
+    OVERSEAS_COUNTRIES,
+    OVERSEAS_JOCKEYS,
+    OVERSEAS_RAIDER_POOL,
+    ADMIN_CONFIG_KEY,
     COMMENTARY,
     generateRace,
     generateRaceMeeting,
     pickDefaultLocalHorseNum,
+    getDefaultAdminConfig,
+    loadAdminConfig,
+    saveAdminConfig,
+    resetAdminConfig,
+    applyAdminConfig,
     tickOdds,
     renderSilkSVG,
     formatOddsStr,

@@ -225,8 +225,35 @@
     return Boolean(rm && rm.locked);
   }
 
+  // 動態同步所有賽馬日下拉選單 (讓後台新增或修改的賽馬日即時於遊戲內生效！)
+  function populateMeetingSelects() {
+    const tpls = (typeof HKData !== 'undefined' && Array.isArray(HKData.MEETING_TEMPLATES)) ? HKData.MEETING_TEMPLATES : [];
+    if (!tpls.length) return;
+    const iconFor = (t) => {
+      if (t.isRandom) return '🎲';
+      if (t.isNight) return '🌃';
+      if (t.id === 'hkir') return '🇭🇰';
+      if (t.id === 'champions') return '🏆';
+      if (t.id === 'derby') return '👑';
+      return '🏟️';
+    };
+    ['select-meeting', 'mp-create-meeting', 'podium-next-meeting'].forEach(id => {
+      const sel = $(id);
+      if (!sel) return;
+      const curVal = sel.value || state.meetingTemplateId;
+      sel.innerHTML = tpls.map(t => {
+        const raceCnt = t.isRandom ? 8 : (Array.isArray(t.races) ? t.races.length : 8);
+        const label = `${iconFor(t)} ${t.venueLabel ? t.venueLabel.replace(/\s*\(隨機\)/, '') + '・' : ''}${t.name} (${raceCnt}場)`;
+        return `<option value="${t.id}">${label}</option>`;
+      }).join('');
+      if (tpls.some(t => t.id === curVal)) sel.value = curVal;
+      else sel.value = tpls[0].id;
+    });
+  }
+
   // ==================== 初始化 ====================
   function init() {
+    populateMeetingSelects();
     state.renderer = new HKRaceRenderer.RaceRenderer($('race-canvas'));
     state.renderer.setViewMode(state.jockeyViewMode);
     initVoiceSystem();
