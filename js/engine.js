@@ -360,11 +360,39 @@ const HKRaceEngine = (() => {
         }
       }
 
-      // 3. 比賽途中：節奏打鞭衝刺
+      // 3. 比賽途中：節奏打鞭衝刺 (進入最後 100 米解鎖「車輪鞭」：無須管節奏條，按 Space 即 100% 完美加速，且不受 12 鞭上限限制，更利後上／中置馬爆發！)
       if (this.phase === 'running' || this.phase === 'photo_slowmo') {
         if (ctrl.whipCooldown > 0) return null;
+        const remaining = this.race.distance - runner.x;
+        const inWheelWhipZone = remaining <= 100 && remaining > 0;
+        const whipEff = runner.stamEff || 1.0;
+
+        if (inWheelWhipZone) {
+          if (runner.stamina < 4) {
+            return emitFeedback('whip', { type: 'tired', text: '馬匹體力耗盡，無法再催策！' });
+          }
+          ctrl.stats.totalWhips++;
+          ctrl.stats.perfectWhips++;
+          ctrl.whipCooldown = 0.26; // 車輪鞭極速連打冷卻！
+          if (isLocal) {
+            this.whipCooldown = ctrl.whipCooldown;
+          }
+          runner.whipAnimTimer = 0.24;
+          runner.whipBoostTimer = 0.95;
+          const stId = runner.horse.style.id;
+          // 後上／中置馬留夠體力於最後 100 米出車輪鞭，衝刺爆發最凌厲！
+          runner.whipPower = stId === 'closer' ? 1.158
+            : stId === 'midfield' ? 1.145
+            : stId === 'stalker' ? 1.134
+            : 1.128;
+          runner.stamina = Math.max(0, runner.stamina - 2.2 * whipEff);
+          if (isLocal) HKSound.playWhip(true);
+          this._spawnBoostParticles(runner, true);
+          return emitFeedback('whip', { type: 'perfect', text: '🔥 車輪鞭完美爆發！全力衝線！' });
+        }
+
         if (ctrl.whipsUsed >= ctrl.maxWhips) {
-          return emitFeedback('whip', { type: 'limit', text: '已達規例鞭數上限，請用推騎推進！' });
+          return emitFeedback('whip', { type: 'limit', text: '已達規例鞭數上限（最後100米可解鎖車輪鞭）！' });
         }
         if (runner.stamina < 8) {
           return emitFeedback('whip', { type: 'tired', text: '馬匹體力透支，無法加速！' });
@@ -381,7 +409,6 @@ const HKRaceEngine = (() => {
 
         // 檢查節奏條是否命中黃金甜蜜區 (0.37 ~ 0.63)，鞭策耗力按馬匹耐力效率縮放
         const distFromCenter = Math.abs(this.rhythmValue - 0.5);
-        const whipEff = runner.stamEff || 1.0;
         if (distFromCenter <= 0.135) {
           ctrl.stats.perfectWhips++;
           runner.whipBoostTimer = 1.35;

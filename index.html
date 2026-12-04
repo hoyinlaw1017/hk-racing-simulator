@@ -6,7 +6,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="theme-color" content="#062b21" />
   <title>香江駿馬｜香港賽馬模擬遊戲 (騎師模式 & 公眾下注)</title>
-  <link rel="stylesheet" href="css/style.css?v=21" />
+  <link rel="stylesheet" href="css/style.css?v=22" />
 </head>
 <body>
   <!-- 頂部導覽列 -->
@@ -57,6 +57,7 @@
       </div>
 
       <button id="btn-open-mp" class="btn-icon-text mp-nav-btn" title="建立或加入最多 4 人聯機房間">🌐 聯機</button>
+      <button id="btn-open-guide" class="btn-icon-text" title="查看完整玩法教學、最後100米車輪鞭與致勝攻略">📖 玩法攻略</button>
       <button id="btn-import-replay-nav" class="btn-icon-text" title="匯入已下載的 .hkrace.json 賽事檔案觀看回放">🎞️ 匯入回放</button>
       <button id="btn-history" class="btn-icon-text" title="遊戲存檔備份還原與個人戰績紀錄">💾 存檔/紀錄</button>
       <button id="btn-voice-toggle" class="btn-icon-text active-pill" title="開啟/關閉廣東話現場旁述">🎙️ 旁述開</button>
@@ -307,6 +308,18 @@
               <div class="ticket-list" id="active-allup-list"></div>
             </div>
 
+            <div class="pro-tips-box">
+              <div class="pro-tips-head">
+                <h4>💡 睇馬選膽小貼士</h4>
+                <button type="button" id="btn-bet-guide-link" class="pro-tips-link">📖 完整攻略</button>
+              </div>
+              <ul class="pro-tips-list">
+                <li><strong>🔥 狀態大勇</strong>直接反映在四維數值與耐力上限，大熱穩膽最可靠，同時仍有冷門爆冷機會！</li>
+                <li><strong>中長途（1600m+）</strong>重「耐力＋爆發」，<strong>跑馬地</strong>內檔（1–4 檔）彎位慳位特別著數。</li>
+                <li>點選上方不同場次可組裝 <strong>2–4 串 1 混合過關</strong>，倍數連乘回報倍增！</li>
+              </ul>
+            </div>
+
             <button id="btn-start-bet-race" class="btn-primary btn-lg btn-block">
               🏁 截止投注・開始賽事直播
             </button>
@@ -345,11 +358,22 @@
             <div class="controls-guide" id="jockey-controls-guide">
               <h4>🎮 策騎操控說明 (第一人稱視角)</h4>
               <ul id="jockey-controls-list">
-                <li><kbd>Space</kbd> <strong>開閘反應 & 節奏打鞭</strong>：開閘瞬間按下搶先彈出；直路對準黃金區間打鞭爆發加速！</li>
-                <li><kbd>←</kbd> <kbd>→</kbd> 或 <kbd>A</kbd> <kbd>D</kbd> <strong>左右移欄走位</strong>：向左貼近內欄慳位、向右移出外疊望空衝刺。</li>
-                <li><kbd>↑</kbd> / <kbd>W</kbd> <strong>推騎推進</strong>：俯身積極催策加速佔取先機。</li>
-                <li><kbd>↓</kbd> / <kbd>S</kbd> <strong>收韁留力</strong>：躲於前馬身後「遮擋」大幅節省 38% 體力。</li>
-                <li><kbd>V</kbd> <strong>即時切換視角</strong>：隨時於「第一人稱」與「橫向視角」切換。</li>
+                <li><kbd>Space</kbd> <strong>開閘反應 & 節奏打鞭</strong>：開閘瞬間按下搶先彈出；中段對準黃金區間打鞭加速。</li>
+                <li>🔥 <strong>最後 100 米「車輪鞭」解鎖</strong>：進入最後 100 米免睇節奏條且無上限，狂按 <kbd>Space</kbd> 必出完美打鞭，後上／中置馬爆發最強！</li>
+                <li><kbd>←</kbd> <kbd>→</kbd> 或 <kbd>A</kbd> <kbd>D</kbd> <strong>左右移欄走位</strong>：香港右轉賽道向右貼近純白內欄慳位、向左移出外疊望空衝刺。</li>
+                <li><kbd>↑</kbd> / <kbd>W</kbd> <strong>推騎</strong> ・ <kbd>↓</kbd> / <kbd>S</kbd> <strong>收韁留力</strong>：躲於前馬後「遮擋」回氣更快，留力入直路後勁驚人！</li>
+                <li><kbd>V</kbd> <strong>即時切換視角</strong>：隨時於「第一人稱」與「橫向視角」之間切換。</li>
+              </ul>
+            </div>
+
+            <div class="pro-tips-box">
+              <div class="pro-tips-head">
+                <h4>🎯 騎師致勝秘訣</h4>
+                <button type="button" id="btn-jockey-guide-link" class="pro-tips-link">📖 完整攻略</button>
+              </div>
+              <ul class="pro-tips-list">
+                <li><strong>後上／中置馬</strong>：早中段貼右內欄用「🧘 收韁留力」躲馬後遮擋回氣，入直路 400m 向左拉出外疊望空「🔥 全力推騎」，最後 100m 狂按<strong>車輪鞭</strong>一舉反超！</li>
+                <li><strong>放頭／前置馬</strong>：捉準開閘響鈴即按 Space 搶欄，彎位貼實內欄避開蝕位，留少許體力頂住最後 100m 車輪鞭衝線！</li>
               </ul>
             </div>
 
@@ -581,6 +605,75 @@
     </section>
   </main>
 
+  <!-- 完整玩法指南與致勝攻略彈窗 -->
+  <div id="modal-guide" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-dialog modal-guide-dialog">
+      <div class="modal-header">
+        <h3>📖 香江駿馬・完整玩法教學與致勝攻略</h3>
+        <button id="btn-close-guide" class="btn-icon">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="guide-sections">
+          <div class="guide-card highlight">
+            <h4>🔥 全新王牌機制：最後 100 米「車輪鞭」解鎖！</h4>
+            <ul>
+              <li>參照香港賽馬會實戰規例：當你策騎的座騎衝入<strong>最後 100 米</strong>時，畫面與打鞭鍵會燃起金紅光芒，自動解鎖<strong>「車輪鞭」</strong>！</li>
+              <li><strong>免睇節奏條、必出完美打鞭</strong>：最後 100 米毋須再對準節奏條中心，每次按下 <kbd>Space</kbd>（或手機打鞭鍵）皆 <strong>100% 判定完美爆發</strong>，且冷卻更短（0.26 秒）兼<strong>不受 12 鞭上限限制</strong>！</li>
+              <li><strong>後上／中置馬最強殺手鐧</strong>：早中段留力儲足體力，入最後 400 米望空推騎、最後 100 米狂按車輪鞭，後上馬與中置馬可獲得最高爆發加成（<code>1.158x</code> / <code>1.145x</code>），真正體驗如「金鎗六十」般一攻而破的快感！</li>
+            </ul>
+          </div>
+
+          <div class="guide-card">
+            <h4>🏇 騎師策騎實戰操控與四大跑法攻略</h4>
+            <ul>
+              <li><strong>香港右轉跑道方向</strong>：第一人稱視角下，<strong>右側純白護欄為內欄（彎心慳位）</strong>、<strong>左側金邊護欄為外欄（望空衝刺）</strong>；按 <kbd>→</kbd>/<kbd>D</kbd> 向內欄、<kbd>←</kbd>/<kbd>A</kbd> 向外疊。按 <kbd>V</kbd> 可隨時切換橫向電視直播視角。</li>
+              <li><strong>開閘反應</strong>：倒數歸零開閘響鈴瞬間（0.24 秒內）按 <kbd>Space</kbd> 觸發「⚡ 神速出閘 (S)」搶佔靚位；切忌過早搶閘受阻。</li>
+              <li><strong>遮擋省力 &amp; 耐力管理</strong>：躲在前馬正後方約 2–10 米可獲<strong>遮擋（-30% 體力消耗）</strong>；配合「🧘 收韁留力」更能<strong>主動回補體力</strong>！耐力 90+ 鐵肺馬續航極強，耐力 60–70 馬匹切忌早段亂推。</li>
+            </ul>
+            <div class="guide-style-grid">
+              <div class="guide-style-item">
+                <strong style="color:#f87171">🔴 放頭跑法（Front）</strong>
+                捉緊開閘即搶貼右內欄領放，中段切回「自然順跑」省力，留足 30%+ 體力於最後 100 米車輪鞭頂住衝線。
+              </div>
+              <div class="guide-style-item">
+                <strong style="color:#fbbf24">🟠 前置跑法（Stalker）</strong>
+                緊守第 2–4 位躲在領放馬身後食遮擋慳位，轉入最後直路拉出二疊望空率先發力。
+              </div>
+              <div class="guide-style-item">
+                <strong style="color:#60a5fa">🔵 中置跑法（Midfield）</strong>
+                早中段守住中游內欄遮擋省力，約 450 米提早移出中檔望空切「🔥 全力推騎」，末段爆發力極強！
+              </div>
+              <div class="guide-style-item">
+                <strong style="color:#c084fc">🟣 後上跑法（Closer）</strong>
+                前半程放心用「🧘 收韁留力」配遮擋蓄滿 80%+ 體力，入最後直路移出外疊望空「🔥 全力推騎」＋最後 100 米狂打車輪鞭！
+              </div>
+            </div>
+          </div>
+
+          <div class="guide-card">
+            <h4>🎫 公眾下注彩池、沙圈狀態與睇馬貼士</h4>
+            <ul>
+              <li><strong>彩池齊全</strong>：支援獨贏、位置、連贏 (Q)、位置 Q、單 T，以及跨場 <strong>2 串 1 至 4 串 1 混合過關（All-Up）</strong>，按香港賽馬會真實彩池每 $10 派彩。</li>
+              <li><strong>狀態與參數 100% 連動</strong>：<strong>🔥 狀態大勇</strong>會直接提升馬匹紙面四維參數與實戰耐力上限；<strong>⚠️ 狀態一般</strong>則明顯偏弱。晨操報告亦與真實能力一致，同時保留真實賽馬約 6% 的冷門爆冷機會！</li>
+              <li><strong>途程與場地策略</strong>：1000m–1200m 短途首重<strong>出閘＋速度</strong>；1600m–2400m 中長途必看<strong>耐力＋爆發</strong>；<strong>跑馬地</strong>彎急路窄，1–4 檔內檔優勢顯著；泥地賽務必留意「✅ 擅跑此場地」標記。</li>
+            </ul>
+          </div>
+
+          <div class="guide-card">
+            <h4>🌐 4 人跨裝置聯機、自動存檔與 3D 回放教學</h4>
+            <ul>
+              <li><strong>4 人實時聯機</strong>：點右上角「🌐 聯機」建立房間並分享 6 位代碼／邀請連結，房主選定「公眾下注」或「騎師策騎」模式及賽馬日；全員按「✅ 我已準備就緒」後開跑，全日 8 場完結後以累計總獎金揭曉總決賽頒獎台！</li>
+              <li><strong>存檔與賽事回放</strong>：系統自動保存進度與結餘；於「💾 存檔/紀錄」可匯出／匯入 <code>.hksave.json</code> 存檔，每場賽後亦可下載 <code>.hkrace.json</code> 賽事檔案並隨時匯入重溫 3D 鏡頭與廣東話旁述！</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-close-guide-2" class="btn-gold">👍 明白，開始暢玩！</button>
+      </div>
+    </div>
+  </div>
+
   <!-- 存檔管理、歷史紀錄與生涯戰績彈窗 -->
   <div id="modal-history" class="modal-backdrop hidden" role="dialog" aria-modal="true">
     <div class="modal-dialog">
@@ -785,14 +878,14 @@
 
   <!-- 載入 MQTT.js (WSS 跨網絡實時聯機，免 NAT/防火牆阻擋) 與遊戲模組 -->
   <script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js" onerror="var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js';document.head.appendChild(s);"></script>
-  <script src="js/data.js?v=21"></script>
-  <script src="js/audio.js?v=21"></script>
-  <script src="js/commentary.js?v=21"></script>
-  <script src="js/betting.js?v=21"></script>
-  <script src="js/engine.js?v=21"></script>
-  <script src="js/renderer.js?v=21"></script>
-  <script src="js/replay.js?v=21"></script>
-  <script src="js/multiplayer.js?v=21"></script>
-  <script src="js/app.js?v=21"></script>
+  <script src="js/data.js?v=22"></script>
+  <script src="js/audio.js?v=22"></script>
+  <script src="js/commentary.js?v=22"></script>
+  <script src="js/betting.js?v=22"></script>
+  <script src="js/engine.js?v=22"></script>
+  <script src="js/renderer.js?v=22"></script>
+  <script src="js/replay.js?v=22"></script>
+  <script src="js/multiplayer.js?v=22"></script>
+  <script src="js/app.js?v=22"></script>
 </body>
 </html>

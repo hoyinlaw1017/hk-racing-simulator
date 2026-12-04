@@ -180,7 +180,8 @@
     mpPodiumMode: 'betting',
     mpMyReady: false,
     mpMeetingSeq: 0,
-    raceResultsShown: false
+    raceResultsShown: false,
+    wheelWhipNotified: false
   };
 
   // DOM 參考
@@ -342,14 +343,15 @@
         : '🎮 策騎操控說明 (電視橫向視角)';
       list.innerHTML = isFpv
         ? `
-          <li><kbd>Space</kbd> <strong>開閘反應 & 節奏打鞭</strong>：開閘瞬間按下搶先彈出；直路對準黃金區間打鞭爆發加速！</li>
+          <li><kbd>Space</kbd> <strong>開閘反應 & 節奏打鞭</strong>：開閘瞬間按下搶先彈出；中段對準黃金區間打鞭加速。</li>
+          <li>🔥 <strong>最後 100 米「車輪鞭」解鎖</strong>：進入最後 100 米免睇節奏條且無上限，狂按 <kbd>Space</kbd> 必出完美打鞭，後上／中置馬爆發最強！</li>
           <li><kbd>←</kbd> <kbd>→</kbd> 或 <kbd>A</kbd> <kbd>D</kbd> <strong>左右移欄走位</strong>：香港右轉賽道向右貼近純白內欄慳位、向左移出外疊望空衝刺。</li>
-          <li><kbd>↑</kbd> / <kbd>W</kbd> <strong>推騎推進</strong>：俯身積極催策加速佔取先機。</li>
-          <li><kbd>↓</kbd> / <kbd>S</kbd> <strong>收韁留力</strong>：躲於前馬身後「遮擋」大幅節省並回補體力，直路爆發更強！</li>
-          <li><kbd>V</kbd> <strong>即時切換視角</strong>：隨時於「第一人稱」與「橫向視角」切換。</li>
+          <li><kbd>↑</kbd> / <kbd>W</kbd> <strong>推騎</strong> ・ <kbd>↓</kbd> / <kbd>S</kbd> <strong>收韁留力</strong>：躲於前馬後「遮擋」回氣更快，留力入直路後勁驚人！</li>
+          <li><kbd>V</kbd> <strong>即時切換視角</strong>：隨時於「第一人稱」與「橫向視角」之間切換。</li>
         `
         : `
-          <li><kbd>Space</kbd> <strong>開閘反應 & 節奏打鞭</strong>：開閘瞬間按下搶先彈出；直路對準黃金區間打鞭發揮最大加速！</li>
+          <li><kbd>Space</kbd> <strong>開閘反應 & 節奏打鞭</strong>：開閘瞬間按下搶先彈出；直路對準黃金區間打鞭加速。</li>
+          <li>🔥 <strong>最後 100 米「車輪鞭」解鎖</strong>：進入最後 100 米無須管下鞭時機，狂按 <kbd>Space</kbd> 必中完美連打，極利後上馬反超！</li>
           <li><kbd>↑</kbd> <kbd>↓</kbd> 或 <kbd>W</kbd> <kbd>S</kbd> <strong>上下移欄走位</strong>：依鏡頭自動對應內外欄方向（對面直路內欄在下方，最後直路內欄在上方）。</li>
           <li><kbd>←</kbd> <kbd>→</kbd> 或 <kbd>A</kbd> <kbd>D</kbd> <strong>前推／收韁控速</strong>：順著馬匹奔跑方向按為推騎、反方向為收韁留力！</li>
           <li><kbd>V</kbd> <strong>即時切換視角</strong>：隨時切換至「騎師第一人稱視角」！</li>
@@ -548,6 +550,7 @@
       state.finishWaitInterval = null;
     }
     state.pendingMpOutcome = null;
+    state.wheelWhipNotified = false;
     HKSound.stopRaceAmbience();
   }
 
@@ -1708,35 +1711,63 @@
       fill.className = 'stamina-fill' + (stamPct < 22 ? ' low' : stamPct < 50 ? ' mid' : '');
       $('hud-stamina-val').textContent = `${stamPct}%`;
 
-      // 節奏打鞭游標
-      $('hud-rhythm-cursor').style.left = `${(eng.rhythmValue * 100).toFixed(1)}%`;
-      $('hud-whip-left').textContent = `鞭 ${eng.maxWhips - eng.whipsUsed}/${eng.maxWhips}`;
-
       const myHorseCrossed = p.x >= eng.race.distance;
+      const myRemaining = eng.race.distance - p.x;
+      const inWheelWhip = !myHorseCrossed
+        && myRemaining <= 100
+        && myRemaining > 0
+        && eng.phase !== 'countdown'
+        && eng.phase !== 'gate_window'
+        && eng.phase !== 'finished';
       const otherHumansRacing = isMpRoom() && eng.runners.some(r => r.humanPlayerId && !r.isPlayer && !r.finished && r.x < eng.race.distance);
 
-      // 動作標籤與打鞭黃金發光同步提示 (讓右手免分神盯細條，見金光即按！)
+      // 首次進入最後 100 米自動彈出「車輪鞭解鎖」熱血提示！
+      if (inWheelWhip && !state.wheelWhipNotified) {
+        state.wheelWhipNotified = true;
+        showCanvasToast('🔥 最後 100 米！車輪鞭解鎖！狂按 Space 必完美！', '#ef4444', 2200);
+        HKSound.playCountdown(false);
+      }
+
+      // 節奏打鞭游標 & 車輪鞭全條發光狀態
+      $('hud-rhythm-cursor').style.left = `${(eng.rhythmValue * 100).toFixed(1)}%`;
+      const rhythmTrack = $('hud-rhythm-track');
+      if (rhythmTrack) rhythmTrack.classList.toggle('wheel-whip-active', inWheelWhip);
+      $('hud-whip-left').textContent = inWheelWhip
+        ? '🔥 車輪鞭 ∞'
+        : `鞭 ${eng.maxWhips - eng.whipsUsed}/${eng.maxWhips}`;
+
+      // 動作標籤與打鞭黃金發光同步提示 (最後 100 米車輪鞭全程燃燒發光，免睇節奏狂按！)
       const whipBtn = $('pad-whip');
       const whipHint = $('pad-whip-hint');
       if (eng.phase === 'countdown') {
         $('pad-whip-label').textContent = '準備出閘';
         if (whipHint) whipHint.textContent = '等鈴聲響起...';
-        if (whipBtn) whipBtn.classList.remove('sweet-glow');
+        if (whipBtn) { whipBtn.classList.remove('sweet-glow', 'wheel-whip-glow'); }
       } else if (eng.phase === 'gate_window') {
         $('pad-whip-label').textContent = '立即出閘！';
         if (whipHint) whipHint.textContent = '🔔 快按衝出！';
-        if (whipBtn) whipBtn.classList.add('sweet-glow');
+        if (whipBtn) { whipBtn.classList.add('sweet-glow'); whipBtn.classList.remove('wheel-whip-glow'); }
       } else if (myHorseCrossed) {
         $('pad-whip-label').textContent = '🏁 已衝過終點';
         if (whipHint) whipHint.textContent = otherHumansRacing ? '等待其餘騎師衝線...' : '收韁緩步中...';
-        if (whipBtn) whipBtn.classList.remove('sweet-glow');
+        if (whipBtn) { whipBtn.classList.remove('sweet-glow', 'wheel-whip-glow'); }
+      } else if (inWheelWhip) {
+        $('pad-whip-label').textContent = '🔥 車輪鞭連打！';
+        if (whipHint) whipHint.textContent = p.stamina < 4 ? '體力已盡！' : '免睇節奏狂按必完美！';
+        if (whipBtn) {
+          whipBtn.classList.remove('sweet-glow');
+          whipBtn.classList.toggle('wheel-whip-glow', p.stamina >= 4);
+        }
       } else {
         $('pad-whip-label').textContent = '節奏打鞭';
         const inSweetSpot = Math.abs(eng.rhythmValue - 0.5) <= 0.135 && eng.whipCooldown <= 0 && eng.whipsUsed < eng.maxWhips && p.stamina >= 8;
-        if (whipBtn) whipBtn.classList.toggle('sweet-glow', inSweetSpot);
+        if (whipBtn) {
+          whipBtn.classList.remove('wheel-whip-glow');
+          whipBtn.classList.toggle('sweet-glow', inSweetSpot);
+        }
         if (whipHint) {
           whipHint.textContent = eng.whipsUsed >= eng.maxWhips
-            ? '鞭數已滿'
+            ? '等最後100m車輪鞭！'
             : inSweetSpot ? '✨ 黃金時機！快按！' : '亮金光即按！';
         }
       }
@@ -1748,6 +1779,9 @@
       } else if (p.isBoxed) {
         tag.textContent = '⚠️ 前方塞車受阻！快移欄';
         tag.className = 'status-tag warn';
+      } else if (inWheelWhip) {
+        tag.textContent = '🔥 最後100米・車輪鞭解鎖！狂按衝線！';
+        tag.className = 'status-tag boost';
       } else if (p.isFatigued) {
         tag.textContent = '💦 馬匹力弱，建議暫停打鞭';
         tag.className = 'status-tag warn';
@@ -3297,6 +3331,27 @@
         1200
       );
     });
+
+    // 玩法與致勝攻略彈窗
+    const openGuideModal = () => {
+      HKSound.playClick();
+      const gm = $('modal-guide');
+      if (gm) gm.classList.remove('hidden');
+    };
+    const closeGuideModal = () => {
+      const gm = $('modal-guide');
+      if (gm) gm.classList.add('hidden');
+    };
+    if ($('btn-open-guide')) $('btn-open-guide').addEventListener('click', openGuideModal);
+    if ($('btn-bet-guide-link')) $('btn-bet-guide-link').addEventListener('click', openGuideModal);
+    if ($('btn-jockey-guide-link')) $('btn-jockey-guide-link').addEventListener('click', openGuideModal);
+    if ($('btn-close-guide')) $('btn-close-guide').addEventListener('click', closeGuideModal);
+    if ($('btn-close-guide-2')) $('btn-close-guide-2').addEventListener('click', closeGuideModal);
+    if ($('modal-guide')) {
+      $('modal-guide').addEventListener('click', (e) => {
+        if (e.target === $('modal-guide')) closeGuideModal();
+      });
+    }
 
     // 存檔與紀錄彈窗
     $('btn-history').addEventListener('click', () => { HKSound.playClick(); openHistoryModal(); });

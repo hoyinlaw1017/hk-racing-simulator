@@ -274,6 +274,32 @@ const HKRaceRenderer = (() => {
       // 9. 右上角真實馬場環形跑道小地圖
       this._drawMiniMap(ctx, W, engine);
 
+      // 9b. 橫向騎師視角最後 100 米「車輪鞭」解鎖熱血橫幅
+      if (!engine.isReplay && engine.mode === 'jockey' && typeof engine.getPlayerRunner === 'function') {
+        const pl = engine.getPlayerRunner();
+        const plRem = pl ? (race.distance - pl.x) : 999;
+        if (pl && !pl.finished && plRem <= 100 && plRem > 0 && engine.phase !== 'countdown' && engine.phase !== 'gate_window') {
+          const pulse = 0.5 + 0.5 * Math.sin(engine.elapsedReal * 16);
+          const bw = W < 520 ? 236 : 300;
+          ctx.save();
+          ctx.fillStyle = `rgba(217, 119, 6, ${0.84 + pulse * 0.14})`;
+          this._roundRect(ctx, W * 0.5 - bw * 0.5, 14, bw, 30, 15);
+          ctx.fill();
+          ctx.strokeStyle = '#fef08a';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+          ctx.fillStyle = '#ffffff';
+          ctx.font = `bold ${W < 520 ? 11.5 : 13}px sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.fillText(
+            W < 520 ? '🔥 最後100m 車輪鞭！狂按打鞭！' : '🔥 最後100米 車輪鞭解鎖！狂按 [Space] 必完美！',
+            W * 0.5,
+            34
+          );
+          ctx.restore();
+        }
+      }
+
       // 10. 終點影相慢動作濾鏡與紅線特效
       if (engine.phase === 'photo_slowmo') {
         this._drawPhotoFinishEffect(ctx, W, H);
@@ -1222,6 +1248,28 @@ const HKRaceRenderer = (() => {
         ctx.font = 'bold 13px sans-serif';
         ctx.textAlign = 'center';
         ctx.fillText('⚠️ 前方受阻！按 ◀ / ▶ 移線望空', W * 0.5, 73);
+      }
+
+      // 3b. 最後 100 米「車輪鞭」解鎖熱血橫幅 (免睇節奏狂按 Space 必出完美打鞭！)
+      const remDist = engine.race.distance - player.x;
+      if (!player.finished && remDist <= 100 && remDist > 0 && engine.phase !== 'countdown' && engine.phase !== 'gate_window') {
+        const pulse = 0.5 + 0.5 * Math.sin(engine.elapsedReal * 16);
+        const by = player.isBoxed ? 88 : 54;
+        const bw = W < 520 ? 236 : 300;
+        ctx.fillStyle = `rgba(217, 119, 6, ${0.84 + pulse * 0.14})`;
+        this._roundRect(ctx, W * 0.5 - bw * 0.5, by, bw, 30, 15);
+        ctx.fill();
+        ctx.strokeStyle = '#fef08a';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.fillStyle = '#ffffff';
+        ctx.font = `bold ${W < 520 ? 11.5 : 13}px sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.fillText(
+          W < 520 ? '🔥 最後100m 車輪鞭！狂按打鞭！' : '🔥 最後100米 車輪鞭解鎖！狂按 [Space] 必完美！',
+          W * 0.5,
+          by + 20
+        );
       }
 
       // 4. 側翼對手逼近指示器 (盲點提醒：右轉賽道下，更大 lane 在左側外疊，更小 lane 在右側內欄！)

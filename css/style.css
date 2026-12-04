@@ -2847,8 +2847,145 @@ kbd {
   font-size: 0.82rem;
   padding: 8px 10px;
 }
+/* ==================== 最後 100 米「車輪鞭」特效 & 玩法攻略樣式 ==================== */
+.rhythm-track.wheel-whip-active {
+  background: linear-gradient(90deg, #b45309, #f59e0b, #fde047, #f59e0b, #b45309);
+  border-color: #fef08a;
+  box-shadow: 0 0 14px rgba(251, 191, 36, 0.85);
+}
+.rhythm-track.wheel-whip-active .rhythm-sweetspot {
+  left: 0;
+  width: 100%;
+  border: none;
+  background: linear-gradient(90deg, rgba(239, 68, 68, 0.35), rgba(254, 240, 138, 0.9), rgba(239, 68, 68, 0.35));
+}
+.pad-action-btn.wheel-whip-glow {
+  background: linear-gradient(145deg, #f97316, #dc2626);
+  color: #ffffff;
+  border-color: #fef08a;
+  box-shadow: 0 0 26px rgba(249, 115, 22, 0.95), 0 0 10px rgba(254, 240, 138, 0.9), inset 0 2px 0 rgba(255, 255, 255, 0.55);
+  animation: wheelWhipPulse 0.42s ease-in-out infinite alternate;
+}
+@keyframes wheelWhipPulse {
+  from { transform: scale(1); filter: brightness(1); }
+  to { transform: scale(1.03); filter: brightness(1.14); }
+}
+
+.pro-tips-box {
+  background: linear-gradient(135deg, rgba(14, 116, 144, 0.18), rgba(10, 79, 60, 0.25));
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+}
+.pro-tips-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.pro-tips-head h4 {
+  margin: 0;
+  font-size: 0.84rem;
+  color: #7dd3fc;
+}
+.pro-tips-link {
+  background: rgba(251, 191, 36, 0.16);
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  color: #fde68a;
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.pro-tips-link:hover {
+  background: rgba(251, 191, 36, 0.3);
+  color: #ffffff;
+}
+.pro-tips-list {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 0.76rem;
+  line-height: 1.55;
+  color: #cbd5e1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.pro-tips-list strong {
+  color: #fef3c7;
+}
+
+.modal-guide-dialog {
+  max-width: 780px;
+}
+.guide-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.guide-card {
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  padding: 13px 15px;
+}
+.guide-card.highlight {
+  background: linear-gradient(135deg, rgba(217, 119, 6, 0.2), rgba(15, 23, 42, 0.82));
+  border-color: rgba(251, 191, 36, 0.55);
+}
+.guide-card h4 {
+  margin: 0 0 8px 0;
+  font-size: 0.95rem;
+  color: var(--hk-gold-bright);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.guide-card ul {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 0.83rem;
+  line-height: 1.65;
+  color: #e2e8f0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.guide-card li strong {
+  color: #fde68a;
+}
+.guide-style-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  margin-top: 8px;
+}
+.guide-style-item {
+  background: rgba(7, 17, 26, 0.65);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 0.79rem;
+  line-height: 1.5;
+  color: #cbd5e1;
+}
+.guide-style-item strong {
+  display: block;
+  margin-bottom: 2px;
+  font-size: 0.83rem;
+}
+@media (max-width: 640px) {
+  .guide-style-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 @media (max-width: 768px) {
-  body.is-racing #btn-import-replay-nav {
+  body.is-racing #btn-import-replay-nav,
+  body.is-racing #btn-open-guide {
     display: none;
   }
   .replay-header-right {
