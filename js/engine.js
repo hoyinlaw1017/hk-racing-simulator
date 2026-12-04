@@ -508,12 +508,13 @@ const HKRaceEngine = (() => {
       };
 
       // 更新每一匹馬的狀態
+      const maxPostFinishX = dist + 48;
       for (const r of this.runners) {
         if (r.finished) {
-          // 過終點後自然減速收韁
-          r.speed = Math.max(6, r.speed * (1 - clampedDt * 1.4));
-          r.x += r.speed * simDt * 0.7;
-          r.stridePhase += r.speed * clampedDt * 0.9;
+          // 過終點後自然減速收韁於終點後收韁區，平順等候其餘人類騎師衝線！
+          r.speed = Math.max(2.5, r.speed * (1 - clampedDt * 1.9));
+          r.x = Math.min(maxPostFinishX, r.x + r.speed * simDt * 0.65);
+          r.stridePhase += r.speed * clampedDt * 0.85;
           continue;
         }
 
@@ -700,13 +701,16 @@ const HKRaceEngine = (() => {
         }
       }
 
-      // 檢查是否全部馬匹完成 (或至少前5名完成且領先馬過終點後 2.2 秒)
+      // 檢查是否全部馬匹完成：若仍有「人類騎師座騎」尚未衝過終點線，絕不提前截斷結束賽事！
+      const allHumansFinished = this.runners.every(r => !r.humanPlayerId || r.finished);
       if (this.finishOrder.length === this.runners.length) {
         this._finalizeRace();
       } else if (this.finishOrder.length >= 1) {
         if (this.phase === 'photo_slowmo') this.phase = 'running';
         const firstTime = this.finishOrder[0].finishTime;
-        if (this.raceClockSec - firstTime > 7.5) {
+        // 全部人類騎師皆過終點後，等 7.5 模擬秒 (~3.1 真實秒) 收齊落後 AI；若尚有人類未過終點，耐心等待至其衝線 (42 模擬秒 ≈ 17 秒極限防掛機保險)
+        const cutoffSimSec = allHumansFinished ? 7.5 : 42.0;
+        if (this.raceClockSec - firstTime > cutoffSimSec) {
           // 將尚未過終點的馬匹依距離補齊名次
           const remainingRunners = this.runners.filter(r => !r.finished).sort((a, b) => b.x - a.x);
           remainingRunners.forEach(r => {

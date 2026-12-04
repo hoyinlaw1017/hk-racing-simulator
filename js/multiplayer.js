@@ -1154,6 +1154,8 @@ const HKMultiplayer = (() => {
       whipsUsed: 0,
       maxWhips: 12,
       isPhotoFinish: false,
+      hostFinished: false,
+      finishOutcomePending: false,
       lastSnapMs: performance.now(),
       lastStallSyncMs: 0,
       input: { up: false, down: false, hold: false, urge: false },
@@ -1193,7 +1195,19 @@ const HKMultiplayer = (() => {
         if (!snap) return;
         this.lastSnapMs = performance.now();
         const prevPhase = this.phase;
-        this.phase = snap.ph;
+        if (snap.ph === 'finished') {
+          this.hostFinished = true;
+          const myRunner = this.getPlayerRunner();
+          // 若客端畫面上的座騎尚未視覺衝過終點線，先維持 running 讓座騎完整衝過終點再收韁！
+          if (myRunner && myRunner.x < this.race.distance - 0.2) {
+            if (this.phase === 'countdown') this.phase = 'running';
+          } else {
+            this.phase = 'finished';
+            HKSound.stopRaceAmbience();
+          }
+        } else {
+          this.phase = snap.ph;
+        }
         this.countdownTimer = snap.cd;
         this.raceClockSec = snap.t;
         this.elapsedReal = snap.er;
@@ -1204,9 +1218,6 @@ const HKMultiplayer = (() => {
         if (prevPhase === 'countdown' && this.phase !== 'countdown') {
           HKSound.playGateBell();
           HKSound.startRaceAmbience(this.race.venue.surface === 'dirt');
-        }
-        if (this.phase === 'finished') {
-          HKSound.stopRaceAmbience();
         }
 
         if (snap.ctrls && snap.ctrls[this.localPlayerId]) {
@@ -1274,14 +1285,17 @@ const HKMultiplayer = (() => {
           return;
         }
 
-        // 速度推算 (Dead-Reckoning)：封包到達空檔間以真實速度持續 60fps 推進馬匹；若逾 2.2 秒無房主影格，自動平緩停步並請求同步，絕不原地空跑卡死！
+        // 速度推算 (Dead-Reckoning)：封包到達空檔間以真實速度持續 60fps 推進馬匹；
+        // 若房主尚未完賽但逾 2.5 秒無新影格，才自動平緩停步並請求同步，絕不在玩家衝線前誤煞車！
         const nowPerf = performance.now();
         const sinceSnapMs = nowPerf - (this.lastSnapMs || nowPerf);
-        const isStalled = this.phase !== 'finished' && sinceSnapMs > 2200;
-        if (isStalled && nowPerf - (this.lastStallSyncMs || 0) > 2000) {
+        const awaitingFinishCross = Boolean(this.hostFinished || this.finishOutcomePending);
+        const isStalled = this.phase !== 'finished' && !awaitingFinishCross && sinceSnapMs > 2500;
+        const missingFinishPacket = this.hostFinished && !this.finishOutcomePending && sinceSnapMs > 2500;
+        if ((isStalled || missingFinishPacket) && nowPerf - (this.lastStallSyncMs || 0) > 2000) {
           this.lastStallSyncMs = nowPerf;
           requestFinishSync();
-          requestRoomSync();
+          if (isStalled) requestRoomSync();
         }
 
         const speedMult = this.phase === 'photo_slowmo' ? 0.35 : 1.0;
@@ -1293,26 +1307,34 @@ const HKMultiplayer = (() => {
         const posBlend = Math.min(1, clamped * 8.5);
         const laneBlend = Math.min(1, clamped * 9.5);
         const myLaneBlend = Math.min(1, clamped * 4.5); // 自己座騎優先吃本地即時轉向預測
-        const maxPostFinishX = this.race.distance + 42;
+        const maxPostFinishX = this.race.distance + 48;
 
         for (const r of this.runners) {
-          // 過終點後或斷流逾時時自然收韁減速，絕不讓馬匹無限跑出賽道或永遠原地空跑！
-          if (r.finished || r.x >= this.race.distance || this.phase === 'finished' || isStalled) {
-            r.speed = Math.max(0, r.speed * (1 - clamped * (isStalled ? 3.2 : 2.2)));
+          const visuallyCrossed = r.x >= this.race.distance;
+          // 只有「已視覺衝過終點線」或「真實斷流逾時」才收韁減速；未過線前絕不提前煞車！
+          if (visuallyCrossed) {
+            r.speed = Math.max(0, r.speed * (1 - clamped * 2.1));
+          } else if (isStalled) {
+            r.speed = Math.max(0, r.speed * (1 - clamped * 3.2));
+          } else if (awaitingFinishCross && r.speed < 12.5) {
+            // 房主已回傳完賽、但客端馬匹正衝刺最後數米：保持流暢步速衝過終點拱門
+            r.speed = Math.max(r.speed, 13.0);
           }
+
           // 1. 連續速度積分 (本機位置與目標位置同步往前跑，過終點後限制於收韁區內)
-          const stepX = r.speed * simDt * (r.finished ? 0.65 : 1.0);
+          const stepX = r.speed * simDt * (visuallyCrossed ? 0.65 : 1.0);
           r.x = Math.min(maxPostFinishX, r.x + stepX);
           r.targetX = Math.min(maxPostFinishX, r.targetX + stepX);
-          r.stridePhase += r.speed * clamped * (r.finished ? 0.9 : 1.45);
+          r.stridePhase += r.speed * clamped * (visuallyCrossed ? 0.85 : 1.45);
 
-          // 2. 平滑校正與房主之間的細微網絡誤差
+          // 2. 平滑校正與房主之間的細微網絡誤差 (衝線收尾時不瞬間跳越終點線，讓過線畫面自然完整)
           const dxErr = r.targetX - r.x;
-          if (Math.abs(dxErr) > 10) r.x = r.targetX;
+          const snapThreshold = awaitingFinishCross ? 36 : 10;
+          if (Math.abs(dxErr) > snapThreshold) r.x = r.targetX;
           else r.x += dxErr * posBlend;
 
-          // 3. 自己座騎採用 0ms 本地移欄預測，手機操控即時跟手！
-          if (r.isPlayer && !r.finished) {
+          // 3. 自己座騎採用 0ms 本地移欄預測，衝過終點前手機操控即時跟手！
+          if (r.isPlayer && !visuallyCrossed) {
             if (this.input.up) r.lane = Math.max(0.15, r.lane - 2.65 * clamped);
             if (this.input.down) r.lane = Math.min(6.15, r.lane + 2.65 * clamped);
             r.lane += (r.targetLane - r.lane) * myLaneBlend;

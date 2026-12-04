@@ -160,6 +160,8 @@
     rafId: null,
     raceLoopToken: 0,
     finishFallbackTimer: null,
+    finishWaitInterval: null,
+    pendingMpOutcome: null,
     lastFrameTime: 0,
     oddsTimer: null,
     toastTimer: null,
@@ -541,6 +543,11 @@
       clearTimeout(state.finishFallbackTimer);
       state.finishFallbackTimer = null;
     }
+    if (state.finishWaitInterval) {
+      clearInterval(state.finishWaitInterval);
+      state.finishWaitInterval = null;
+    }
+    state.pendingMpOutcome = null;
     HKSound.stopRaceAmbience();
   }
 
@@ -1477,7 +1484,11 @@
         if (isMpHost()) {
           HKMultiplayer.hostFinishRace(outcome);
         }
-        setTimeout(() => showResultsScreen(outcome), 1300);
+        if (state.finishFallbackTimer) clearTimeout(state.finishFallbackTimer);
+        state.finishFallbackTimer = setTimeout(() => {
+          state.finishFallbackTimer = null;
+          showResultsScreen(outcome);
+        }, 1300);
       }
     });
 
@@ -1531,7 +1542,14 @@
           }
         },
         onFinish: (outcome) => {
-          setTimeout(() => showResultsScreen(outcome), 1300);
+          const finalOutcome = state.pendingMpOutcome
+            ? { ...state.pendingMpOutcome, replayData: outcome.replayData }
+            : outcome;
+          if (state.finishFallbackTimer) clearTimeout(state.finishFallbackTimer);
+          state.finishFallbackTimer = setTimeout(() => {
+            state.finishFallbackTimer = null;
+            showResultsScreen(finalOutcome);
+          }, 1100);
         }
       });
     } else {
@@ -1680,6 +1698,9 @@
       $('hud-rhythm-cursor').style.left = `${(eng.rhythmValue * 100).toFixed(1)}%`;
       $('hud-whip-left').textContent = `鞭 ${eng.maxWhips - eng.whipsUsed}/${eng.maxWhips}`;
 
+      const myHorseCrossed = p.x >= eng.race.distance;
+      const otherHumansRacing = isMpRoom() && eng.runners.some(r => r.humanPlayerId && !r.isPlayer && !r.finished && r.x < eng.race.distance);
+
       // 動作標籤與打鞭黃金發光同步提示 (讓右手免分神盯細條，見金光即按！)
       const whipBtn = $('pad-whip');
       const whipHint = $('pad-whip-hint');
@@ -1691,6 +1712,10 @@
         $('pad-whip-label').textContent = '立即出閘！';
         if (whipHint) whipHint.textContent = '🔔 快按衝出！';
         if (whipBtn) whipBtn.classList.add('sweet-glow');
+      } else if (myHorseCrossed) {
+        $('pad-whip-label').textContent = '🏁 已衝過終點';
+        if (whipHint) whipHint.textContent = otherHumansRacing ? '等待其餘騎師衝線...' : '收韁緩步中...';
+        if (whipBtn) whipBtn.classList.remove('sweet-glow');
       } else {
         $('pad-whip-label').textContent = '節奏打鞭';
         const inSweetSpot = Math.abs(eng.rhythmValue - 0.5) <= 0.135 && eng.whipCooldown <= 0 && eng.whipsUsed < eng.maxWhips && p.stamina >= 8;
@@ -1703,7 +1728,10 @@
       }
 
       const tag = $('hud-status-tag');
-      if (p.isBoxed) {
+      if (myHorseCrossed) {
+        tag.textContent = otherHumansRacing ? '🏁 已衝過終點！等待其餘騎師衝線...' : '🏁 已衝過終點！收韁緩步中';
+        tag.className = 'status-tag draft';
+      } else if (p.isBoxed) {
         tag.textContent = '⚠️ 前方塞車受阻！快移欄';
         tag.className = 'status-tag warn';
       } else if (p.isFatigued) {
@@ -2465,7 +2493,7 @@
               HKMultiplayer.requestMeetingSync();
             } else if (rm.phase === 'lobby' && (inResultsView || inRaceView || rm.currentRaceIdx !== state.currentRaceIdx)) {
               advanceGuestToLobbyRace(rm.currentRaceIdx);
-            } else if (rm.phase === 'results' && inRaceView && !state.raceResultsShown) {
+            } else if (rm.phase === 'results' && inRaceView && !state.raceResultsShown && !state.pendingMpOutcome) {
               showCanvasToast('🔄 正在同步房主官方賽果...', '#38bdf8', 1500);
               HKMultiplayer.requestFinishSync(rm.currentRaceIdx);
             } else if (rm.phase === 'podium' && $('modal-podium').classList.contains('hidden')) {
@@ -2573,8 +2601,13 @@
           state.viewingRaceIdx = outcome.raceIdx;
           state.race = state.meeting.races[outcome.raceIdx];
         }
-        // 下注模式若客端本地 60fps 引擎只差不到 1 秒就要衝線，讓它自然衝過終點線再顯示賽果！
+        state.pendingMpOutcome = outcome;
+
+        // 1. 公眾下注模式：讓客端本地 60fps 確定性引擎自然跑過終點線再顯示賽果 (略微加速追趕，僅設 6.5 秒防分頁凍結保險)
         if (state.mode === 'betting' && state.engine && state.engine.phase !== 'finished') {
+          if (typeof state.engine._clockSyncMult === 'number' && state.engine._clockSyncMult < 1.12) {
+            state.engine._clockSyncMult = 1.12;
+          }
           if (state.finishFallbackTimer) clearTimeout(state.finishFallbackTimer);
           state.finishFallbackTimer = setTimeout(() => {
             state.finishFallbackTimer = null;
@@ -2582,16 +2615,52 @@
               if (state.engine) state.engine.phase = 'finished';
               showResultsScreen(outcome);
             }
-          }, 1500);
+          }, 6500);
           return;
         }
+
+        // 2. 騎師策騎模式：務必等「客端畫面上的自己座騎」視覺衝過終點線 + 收韁 1 秒，絕不提前強拉進賽果頁！
+        if (state.mode === 'jockey' && state.engine) {
+          state.engine.finishOutcomePending = true;
+          state.engine.hostFinished = true;
+          if (state.finishWaitInterval) clearInterval(state.finishWaitInterval);
+          const waitStartMs = performance.now();
+          const dist = state.race ? state.race.distance : 1200;
+
+          const checkVisualCross = () => {
+            if (state.raceResultsShown || !state.engine) {
+              if (state.finishWaitInterval) { clearInterval(state.finishWaitInterval); state.finishWaitInterval = null; }
+              return;
+            }
+            const myRunner = typeof state.engine.getPlayerRunner === 'function' ? state.engine.getPlayerRunner() : null;
+            const crossed = !myRunner || myRunner.x >= dist;
+            const timedOut = (performance.now() - waitStartMs) >= 3800;
+            if (crossed || timedOut) {
+              if (state.finishWaitInterval) { clearInterval(state.finishWaitInterval); state.finishWaitInterval = null; }
+              state.engine.phase = 'finished';
+              HKSound.stopRaceAmbience();
+              if (state.finishFallbackTimer) clearTimeout(state.finishFallbackTimer);
+              state.finishFallbackTimer = setTimeout(() => {
+                state.finishFallbackTimer = null;
+                showResultsScreen(outcome);
+              }, 1000);
+            }
+          };
+
+          checkVisualCross();
+          if (!state.finishFallbackTimer && !state.raceResultsShown) {
+            state.finishWaitInterval = setInterval(checkVisualCross, 60);
+          }
+          return;
+        }
+
         if (state.engine) state.engine.phase = 'finished';
         HKSound.stopRaceAmbience();
         if (state.finishFallbackTimer) clearTimeout(state.finishFallbackTimer);
         state.finishFallbackTimer = setTimeout(() => {
           state.finishFallbackTimer = null;
           showResultsScreen(outcome);
-        }, 700);
+        }, 1000);
       },
       onGuestInput: (pid, inputObj) => {
         if (state.engine && typeof state.engine.setRemoteInput === 'function') {
