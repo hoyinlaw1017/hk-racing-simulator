@@ -122,13 +122,21 @@ const HKRaceEngine = (() => {
       return this._rng() * (max - min) + min;
     }
 
-    // 供聯機客端依房主時間軸作極微細速度對齊，全程流暢無跳格
+    // 供聯機客端依房主時間軸作極微細速度對齊，全程流暢無跳格 (支援倒數階段被分頁節流時自動開閘追上!)
     syncRemoteClock(hostRaceClockSec) {
-      if (this.phase === 'countdown' || this.phase === 'finished') return;
+      if (this.phase === 'finished') return;
+      if (this.phase === 'countdown') {
+        if (hostRaceClockSec > 0.35) {
+          this.countdownTimer = 0;
+          this._openGates();
+        } else {
+          return;
+        }
+      }
       const diff = hostRaceClockSec - this.raceClockSec;
       if (diff > 2.0) {
         // 若客端分頁曾休眠落後超過 2 秒，快速補算固定步長追上進度
-        let guard = 180;
+        let guard = 360;
         while (this.raceClockSec < hostRaceClockSec - 0.15 && this.phase !== 'finished' && guard-- > 0) {
           this._stepFixed(FIXED_DT);
         }

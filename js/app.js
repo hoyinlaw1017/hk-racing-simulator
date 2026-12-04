@@ -158,6 +158,8 @@
     engine: null,
     renderer: null,
     rafId: null,
+    raceLoopToken: 0,
+    finishFallbackTimer: null,
     lastFrameTime: 0,
     oddsTimer: null,
     toastTimer: null,
@@ -526,6 +528,34 @@
       setActiveBalance(getActiveBalance() + refund);
       updateTopbar();
     }
+  }
+
+  function stopActiveRaceLoop() {
+    state.raceLoopToken++;
+    if (state.rafId) {
+      cancelAnimationFrame(state.rafId);
+      state.rafId = null;
+    }
+    if (state.finishFallbackTimer) {
+      clearTimeout(state.finishFallbackTimer);
+      state.finishFallbackTimer = null;
+    }
+    HKSound.stopRaceAmbience();
+  }
+
+  // 將聯機精簡完賽封包 (僅含 horseNum) 還原補回完整 horse 物件，供名次表、派彩與終點影相使用
+  function hydrateOutcome(outcome, race) {
+    if (!outcome || !Array.isArray(outcome.results) || !race || !Array.isArray(race.horses)) return outcome;
+    const byNum = new Map(race.horses.map(h => [h.number, h]));
+    const hydratedResults = outcome.results
+      .map(r => {
+        const horse = (r.horse && r.horse.silk && r.horse.jockey)
+          ? r.horse
+          : (byNum.get(r.horseNum || (r.horse && r.horse.number)) || null);
+        return horse ? { ...r, horse } : null;
+      })
+      .filter(Boolean);
+    return { ...outcome, results: hydratedResults };
   }
 
   function showView(name) {
@@ -1427,13 +1457,15 @@
     _prepareLiveRaceUI(state.race, betHorseNumsArr, mpContext);
 
     state.lastFrameTime = performance.now();
-    if (state.rafId) cancelAnimationFrame(state.rafId);
-    state.rafId = requestAnimationFrame(raceLoop);
+    stopActiveRaceLoop();
+    const myLoopToken = state.raceLoopToken;
+    state.rafId = requestAnimationFrame((ts) => raceLoop(ts, myLoopToken));
   }
 
   // 聯機客端啟動同步賽事直播 (下注模式用同種子本地原生 60fps 運算，徹底零卡頓！)
   function startGuestRace(msg) {
     if (!state.meeting) return;
+    stopActiveRaceLoop();
     state.raceResultsShown = false;
     state.currentRaceIdx = msg.raceIdx;
     state.viewingRaceIdx = msg.raceIdx;
@@ -1490,8 +1522,8 @@
     _prepareLiveRaceUI(state.race, betHorseNumsArr, mpContext);
 
     state.lastFrameTime = performance.now();
-    if (state.rafId) cancelAnimationFrame(state.rafId);
-    state.rafId = requestAnimationFrame(raceLoop);
+    const myLoopToken = state.raceLoopToken;
+    state.rafId = requestAnimationFrame((ts) => raceLoop(ts, myLoopToken));
   }
 
   function _prepareLiveRaceUI(race, betHorseNumsArr, mpContext = null) {
@@ -1526,11 +1558,11 @@
     }
   }
 
-  function raceLoop(now) {
+  function raceLoop(now, loopToken) {
+    if (loopToken !== state.raceLoopToken || !state.engine) return;
     const dt = (now - state.lastFrameTime) / 1000;
     state.lastFrameTime = now;
 
-    if (!state.engine) return;
     state.engine.update(dt);
     if (isMpHost()) {
       HKMultiplayer.hostBroadcastFrame(state.engine);
@@ -1538,18 +1570,20 @@
     state.renderer.render(state.engine);
     updateRaceHUD();
 
+    if (loopToken !== state.raceLoopToken || !state.engine) return;
+
     if (state.engine.phase !== 'finished') {
-      state.rafId = requestAnimationFrame(raceLoop);
+      state.rafId = requestAnimationFrame((ts) => raceLoop(ts, loopToken));
     } else {
-      // 完賽後再補繪幾幀讓馬匹緩步收韁
+      // 完賽後再補繪幾幀讓馬匹緩步收韁 (受 loopToken 保護，切入賽果頁即自動停止)
       let tailFrames = 45;
       const tailLoop = () => {
-        if (!state.engine || tailFrames-- <= 0) return;
+        if (loopToken !== state.raceLoopToken || !state.engine || tailFrames-- <= 0) return;
         state.engine.update(0.016);
         state.renderer.render(state.engine);
-        requestAnimationFrame(tailLoop);
+        state.rafId = requestAnimationFrame(tailLoop);
       };
-      requestAnimationFrame(tailLoop);
+      state.rafId = requestAnimationFrame(tailLoop);
     }
   }
 
@@ -1716,13 +1750,20 @@
     if (hcBtn) hcBtn.classList.toggle('active', state.pfHighContrast);
   }
 
-  function showResultsScreen(outcome) {
+  function showResultsScreen(rawOutcome) {
     if (state.raceResultsShown) {
       renderMpResultsCard();
       return;
     }
-    state.raceResultsShown = true;
+    stopActiveRaceLoop();
     const race = state.race;
+    if (!race) return;
+    const outcome = hydrateOutcome(rawOutcome, race);
+    if (!outcome || !Array.isArray(outcome.results) || outcome.results.length === 0) {
+      showView('lobby');
+      return;
+    }
+    state.raceResultsShown = true;
     race.status = 'finished';
     race.results = outcome.results;
     if (outcome.replayData && outcome.replayData.frames && outcome.replayData.frames.length > 0) {
@@ -2382,6 +2423,26 @@
             if (state.mode === 'jockey') renderJockeyPanel();
             else renderBettingPanel();
           }
+
+          // 防卡死自癒守衛：若參加者仍停留在賽道直播畫面，但房主狀態已完賽／進入下一場／頒獎台，立即自動追齊脫困！
+          const isStuckInRaceView = $('view-race') && $('view-race').classList.contains('active');
+          if (isMpGuest() && isStuckInRaceView && !state.raceResultsShown) {
+            if (rm.phase === 'results') {
+              showCanvasToast('🔄 正在同步房主官方賽果...', '#38bdf8', 1500);
+              HKMultiplayer.requestFinishSync(rm.currentRaceIdx);
+            } else if (rm.phase === 'lobby' && rm.currentRaceIdx !== state.currentRaceIdx) {
+              stopActiveRaceLoop();
+              state.engine = null;
+              state.currentRaceIdx = rm.currentRaceIdx;
+              state.viewingRaceIdx = rm.currentRaceIdx;
+              viewRaceByIndex(state.currentRaceIdx, true);
+            } else if (rm.phase === 'podium') {
+              stopActiveRaceLoop();
+              state.engine = null;
+              showView('lobby');
+              showPodiumModal(rm);
+            }
+          }
         } else {
           updateTopbar();
           if (state.race) {
@@ -2391,7 +2452,10 @@
         }
       },
       onMeetingSync: (meeting, currentRaceIdx) => {
-        // 客端收到房主同步的完整 8 場賽程表
+        // 客端收到房主同步的完整 8 場賽程表 (先確保中止舊場動畫循環，避免背景殘留空跑!)
+        stopActiveRaceLoop();
+        state.engine = null;
+        state.raceResultsShown = false;
         $('modal-podium').classList.add('hidden');
         closeReplayModal();
         state.meeting = meeting;
@@ -2447,20 +2511,30 @@
           renderMpResultsCard();
           return;
         }
+        if (state.meeting && typeof outcome.raceIdx === 'number' && state.meeting.races[outcome.raceIdx]) {
+          state.currentRaceIdx = outcome.raceIdx;
+          state.viewingRaceIdx = outcome.raceIdx;
+          state.race = state.meeting.races[outcome.raceIdx];
+        }
         // 下注模式若客端本地 60fps 引擎只差不到 1 秒就要衝線，讓它自然衝過終點線再顯示賽果！
         if (state.mode === 'betting' && state.engine && state.engine.phase !== 'finished') {
-          setTimeout(() => {
+          if (state.finishFallbackTimer) clearTimeout(state.finishFallbackTimer);
+          state.finishFallbackTimer = setTimeout(() => {
+            state.finishFallbackTimer = null;
             if (!state.raceResultsShown) {
               if (state.engine) state.engine.phase = 'finished';
-              HKSound.stopRaceAmbience();
               showResultsScreen(outcome);
             }
-          }, 1600);
+          }, 1500);
           return;
         }
         if (state.engine) state.engine.phase = 'finished';
         HKSound.stopRaceAmbience();
-        setTimeout(() => showResultsScreen(outcome), 1000);
+        if (state.finishFallbackTimer) clearTimeout(state.finishFallbackTimer);
+        state.finishFallbackTimer = setTimeout(() => {
+          state.finishFallbackTimer = null;
+          showResultsScreen(outcome);
+        }, 700);
       },
       onGuestInput: (pid, inputObj) => {
         if (state.engine && typeof state.engine.setRemoteInput === 'function') {
@@ -2473,15 +2547,35 @@
         }
       },
       onDayPodium: (rm) => {
+        stopActiveRaceLoop();
+        state.engine = null;
+        if ($('view-race') && $('view-race').classList.contains('active')) {
+          showView('lobby');
+        }
         showPodiumModal(rm);
       },
       onDisconnect: (reason) => {
-        alert(reason || '已中斷聯機連線');
+        // 斷線時務必清理進行中比賽畫面與動畫循環，確保參加者絕不被困在賽場無法操作！
+        const wasRacingView = $('view-race') && $('view-race').classList.contains('active');
+        stopActiveRaceLoop();
+        if (typeof HKCommentary !== 'undefined') HKCommentary.stop();
+        state.engine = null;
+        if (state.race && state.race.status === 'racing' && !state.race.results) {
+          state.race.status = 'open';
+        }
         $('mp-room-bar').classList.add('hidden');
         $('modal-podium').classList.add('hidden');
         $('res-mp-card').classList.add('hidden');
+        if (wasRacingView) {
+          showView('lobby');
+        }
         updateTopbar();
         renderMeetingSchedule();
+        if (state.race) {
+          renderRaceCard();
+          updateRaceStartButtons();
+        }
+        alert(reason || '已中斷聯機連線，已安全返回賽前大堂。');
       }
     });
   }

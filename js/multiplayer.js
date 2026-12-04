@@ -27,9 +27,13 @@ const HKMultiplayer = (() => {
 
   let heartbeatTimer = null;
   let helloRetryTimer = null;
+  let finishRetryTimers = [];
   let guestLastSeen = new Map(); // playerId -> timestamp
   let hostLastSeen = 0;
   let sentUnloadBye = false;
+  let lastFinishedRace = null; // { raceIdx, outcome } 供房主快取完賽結果，隨時補發給重連/漏包參加者！
+  let guestFinishedRaceIdx = -1; // 參加者已收到賽果的場次，防止重試封包重複觸發
+  let lastFinishReqMs = 0;
 
   let callbacks = {
     onStatus: () => {},
@@ -123,6 +127,35 @@ const HKMultiplayer = (() => {
     return wire;
   }
 
+  function _clearFinishRetries() {
+    finishRetryTimers.forEach(t => clearTimeout(t));
+    finishRetryTimers = [];
+  }
+
+  // 壓縮完賽結果封包 (僅傳 horseNum 與名次/時間/距離，免重傳整份 horse 物件，體積縮小 90%，大幅降低公共 MQTT 丟包風險！)
+  function _packOutcomeForWire(outcome, raceIdx) {
+    const compactResults = Array.isArray(outcome.results)
+      ? outcome.results.map(r => ({
+          rank: r.rank,
+          horseNum: r.horse ? r.horse.number : r.horseNum,
+          isPlayer: Boolean(r.isPlayer),
+          humanPlayerId: r.humanPlayerId || null,
+          humanPlayerName: r.humanPlayerName || null,
+          isBacked: Boolean(r.isBacked),
+          finishTime: r.finishTime,
+          timeStr: r.timeStr,
+          lengthsBehind: r.lengthsBehind,
+          marginStr: r.marginStr
+        }))
+      : [];
+    return {
+      raceIdx,
+      results: compactResults,
+      isPhotoFinish: Boolean(outcome.isPhotoFinish),
+      jockeyReports: outcome.jockeyReports || {}
+    };
+  }
+
   function _emitRoomNotice(text) {
     if (!text) return;
     if (role === 'host' && roomCode) {
@@ -160,7 +193,7 @@ const HKMultiplayer = (() => {
         clean: true,
         connectTimeout: 8000,
         reconnectPeriod: 1500,
-        keepalive: 10
+        keepalive: 25
       };
       if (opts.will && opts.will.topic) {
         connectOpts.will = {
@@ -294,21 +327,25 @@ const HKMultiplayer = (() => {
       _handleHostMessage(msg);
     });
 
-    // 高頻 2 秒心跳 + 9 秒無回應快速移出斷線客端，並攜帶 seq 供客端自動補齊狀態！
+    // 高頻 2 秒心跳 + 攜帶 phase/raceIdx/seq 供客端自動偵測完賽並補齊結果！
     heartbeatTimer = setInterval(() => {
       if (role !== 'host' || !room) return;
       _broadcast({
         type: 'hb',
         ts: Date.now(),
         seq: room.seq || 0,
-        pCount: room.players.length
+        pCount: room.players.length,
+        phase: room.phase,
+        raceIdx: room.currentRaceIdx
       }, 0);
       const now = Date.now();
+      // 賽事進行中給予 24 秒寬限期 (防手機短暫訊號閃斷被誤踢)，大廳維持 12 秒快速反應離房！
+      const timeoutMs = room.phase === 'racing' ? 24000 : 12000;
       const droppedNames = [];
       room.players = room.players.filter(p => {
         if (p.isHost) return true;
         const last = guestLastSeen.get(p.id) || now;
-        if (now - last > 9000) {
+        if (now - last > timeoutMs) {
           guestLastSeen.delete(p.id);
           droppedNames.push(p.name);
           return false;
@@ -335,14 +372,43 @@ const HKMultiplayer = (() => {
     if (msg.type === 'sync_req') {
       const existing = room.players.find(p => p.id === pid);
       if (existing) {
-        _sendToPlayer(pid, { type: 'room_state', room: _cleanRoomForWire(room) }, 1);
+        const wireRoom = _cleanRoomForWire(room);
+        _sendToPlayer(pid, { type: 'room_state', room: wireRoom }, 1);
+        // 若房主已完賽或已入頒獎台，主動把快取賽果／頒獎台狀態一併補發給該客端，徹底根治卡在賽場！
+        if (room.phase === 'results' && lastFinishedRace) {
+          _sendToPlayer(pid, { type: 'race_finish', outcome: lastFinishedRace.outcome, room: wireRoom }, 1);
+        } else if (room.phase === 'podium') {
+          _sendToPlayer(pid, { type: 'day_podium', room: wireRoom }, 1);
+        } else if (room.phase === 'lobby' && room._meetingRef && typeof msg.raceIdx === 'number' && msg.raceIdx !== room.currentRaceIdx) {
+          _sendToPlayer(pid, { type: 'meeting_sync', meeting: room._meetingRef, currentRaceIdx: room.currentRaceIdx }, 1);
+        }
       } else {
         _sendToPlayer(pid, { type: 'kicked', reason: '你因切換背景或斷線已離開房間，請重新加入。' }, 1);
       }
       return;
     }
 
+    if (msg.type === 'finish_sync_req') {
+      const existing = room.players.find(p => p.id === pid);
+      if (existing) {
+        const wireRoom = _cleanRoomForWire(room);
+        if (lastFinishedRace && (room.phase === 'results' || msg.raceIdx === lastFinishedRace.raceIdx)) {
+          _sendToPlayer(pid, { type: 'race_finish', outcome: lastFinishedRace.outcome, room: wireRoom }, 1);
+        } else if (room.phase === 'podium') {
+          _sendToPlayer(pid, { type: 'day_podium', room: wireRoom }, 1);
+        } else if (room.phase === 'lobby' && room._meetingRef) {
+          _sendToPlayer(pid, { type: 'meeting_sync', meeting: room._meetingRef, currentRaceIdx: room.currentRaceIdx }, 1);
+          _sendToPlayer(pid, { type: 'room_state', room: wireRoom }, 1);
+        } else {
+          _sendToPlayer(pid, { type: 'room_state', room: wireRoom }, 1);
+        }
+      }
+      return;
+    }
+
     if (msg.type === 'bye') {
+      // 若為手動按離開 (explicit: true) 或非比賽中才立即移出；比賽中途若因網絡閃斷觸發 Last Will，留待 24 秒寬限讓其無縫重連！
+      if (!msg.explicit && room.phase === 'racing') return;
       guestLastSeen.delete(pid);
       const leaving = room.players.find(p => p.id === pid);
       if (leaving) {
@@ -490,11 +556,11 @@ const HKMultiplayer = (() => {
       });
     });
 
-    // 若客端網絡閃斷後重連，自動重新訂閱並請求房主同步最新成員狀態
+    // 若客端網絡閃斷後重連，自動重新訂閱並請求房主同步最新成員與賽果狀態
     client.on('connect', () => {
       if (role !== 'guest' || !roomCode) return;
       try { client.subscribe([topics.toAll, myTopic], { qos: 1 }); } catch (_) {}
-      if (room) _sendToHost({ type: 'sync_req' }, 1);
+      if (room) _sendToHost({ type: 'sync_req', raceIdx: room.currentRaceIdx }, 1);
     });
 
     return new Promise((resolve, reject) => {
@@ -522,9 +588,18 @@ const HKMultiplayer = (() => {
         hostLastSeen = Date.now();
 
         if (msg.type === 'hb') {
-          // 自癒檢查：若偵測房主狀態序號或人數更新了，立即向房主索取完整房間名單！
-          if (room && ((msg.seq && msg.seq > (room.seq || 0)) || (typeof msg.pCount === 'number' && msg.pCount !== room.players.length))) {
-            _sendToHost({ type: 'sync_req' }, 1);
+          // 自癒檢查：偵測房主已進入完賽/下一場/頒獎台或人數變動時，立即主動補齊狀態！
+          if (room) {
+            const hostFinishedThisRace = msg.phase === 'results' && guestFinishedRaceIdx !== msg.raceIdx;
+            const phaseOrSeqDrift = (msg.seq && msg.seq > (room.seq || 0))
+              || (typeof msg.pCount === 'number' && msg.pCount !== room.players.length)
+              || (msg.phase && msg.phase !== room.phase)
+              || (typeof msg.raceIdx === 'number' && msg.raceIdx !== room.currentRaceIdx);
+            if (hostFinishedThisRace) {
+              requestFinishSync(msg.raceIdx);
+            } else if (phaseOrSeqDrift) {
+              _sendToHost({ type: 'sync_req', raceIdx: room.currentRaceIdx }, 1);
+            }
           }
           return;
         }
@@ -566,6 +641,7 @@ const HKMultiplayer = (() => {
         } else if (msg.type === 'mount_rejected') {
           alert(msg.reason);
         } else if (msg.type === 'race_start') {
+          guestFinishedRaceIdx = -1;
           callbacks.onRaceStart(msg);
         } else if (msg.type === 'race_frame') {
           if (remoteProxy) remoteProxy.applySnapshot(msg.snap);
@@ -579,13 +655,20 @@ const HKMultiplayer = (() => {
           callbacks.onRaceFeedback(msg.category, msg.ev);
         } else if (msg.type === 'race_finish') {
           room = msg.room;
+          const finishedIdx = (msg.outcome && typeof msg.outcome.raceIdx === 'number')
+            ? msg.outcome.raceIdx
+            : (room ? room.currentRaceIdx : -1);
+          const alreadyProcessed = (finishedIdx >= 0 && guestFinishedRaceIdx === finishedIdx);
+          guestFinishedRaceIdx = finishedIdx;
           // 將客端本地錄製的重播影格補進 outcome，減少聯機封包體積同時保留完整 60fps 重播！
           const fullOutcome = { ...msg.outcome };
           if (!fullOutcome.replayData && remoteProxy) {
             fullOutcome.replayData = remoteProxy.exportLocalReplayData(msg.outcome.results);
           }
           callbacks.onRoomUpdate(room);
-          callbacks.onRaceFinish(fullOutcome);
+          if (!alreadyProcessed) {
+            callbacks.onRaceFinish(fullOutcome);
+          }
         } else if (msg.type === 'day_podium') {
           room = msg.room;
           callbacks.onRoomUpdate(room);
@@ -601,11 +684,11 @@ const HKMultiplayer = (() => {
         }
       }, 1200);
 
-      // 每 2 秒回報心跳給房主；房主超過 14 秒無訊號即主動斷線返單人
+      // 每 2 秒回報心跳給房主；房主超過 22 秒無訊號才主動斷線返單人 (抗手機切頁短暫訊號閃斷)
       heartbeatTimer = setInterval(() => {
         if (role !== 'guest' || !room) return;
         _sendToHost({ type: 'hb' }, 0);
-        if (Date.now() - hostLastSeen > 14000) {
+        if (Date.now() - hostLastSeen > 22000) {
           callbacks.onDisconnect('與房主連線逾時，已返回單人模式。');
           leaveRoom(true);
         }
@@ -616,6 +699,7 @@ const HKMultiplayer = (() => {
   function leaveRoom(silent = false) {
     if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
     if (helloRetryTimer) { clearInterval(helloRetryTimer); helloRetryTimer = null; }
+    _clearFinishRetries();
 
     const oldClient = client;
     const oldRole = role;
@@ -625,6 +709,8 @@ const HKMultiplayer = (() => {
     // 立即清理本地狀態讓介面零延遲切回單人
     client = null;
     guestLastSeen.clear();
+    lastFinishedRace = null;
+    guestFinishedRaceIdx = -1;
     role = null;
     myId = null;
     roomCode = null;
@@ -636,7 +722,7 @@ const HKMultiplayer = (() => {
       if (oldClient.connected && oldCode && (oldRole === 'host' || oldRole === 'guest')) {
         const topics = getTopics(oldCode);
         const topic = oldRole === 'host' ? topics.toAll : topics.toHost;
-        const payload = oldRole === 'host' ? { type: 'host_bye' } : { type: 'bye', from: oldId };
+        const payload = oldRole === 'host' ? { type: 'host_bye' } : { type: 'bye', from: oldId, explicit: true };
         let closed = false;
         const closeNow = (force) => {
           if (closed) return;
@@ -663,7 +749,7 @@ const HKMultiplayer = (() => {
     sentUnloadBye = true;
     try {
       if (role === 'host') _broadcast({ type: 'host_bye' }, 1);
-      else if (role === 'guest') _sendToHost({ type: 'bye' }, 1);
+      else if (role === 'guest') _sendToHost({ type: 'bye', explicit: true }, 1);
     } catch (_) {}
   }
 
@@ -674,9 +760,9 @@ const HKMultiplayer = (() => {
       if (!document.hidden && client && client.connected && room) {
         if (role === 'guest') {
           _sendToHost({ type: 'hb' }, 0);
-          _sendToHost({ type: 'sync_req' }, 1);
+          _sendToHost({ type: 'sync_req', raceIdx: room.currentRaceIdx }, 1);
         } else if (role === 'host') {
-          _broadcast({ type: 'hb', ts: Date.now(), seq: room.seq || 0, pCount: room.players.length }, 0);
+          _broadcast({ type: 'hb', ts: Date.now(), seq: room.seq || 0, pCount: room.players.length, phase: room.phase, raceIdx: room.currentRaceIdx }, 0);
         }
       }
     });
@@ -726,6 +812,8 @@ const HKMultiplayer = (() => {
       }
     }
 
+    _clearFinishRetries();
+    lastFinishedRace = null;
     room.locked = true; // 第 1 場開跑後鎖定直至全日 8 場完賽！
     room.phase = 'racing';
     room.currentRaceIdx = raceIdx;
@@ -774,8 +862,8 @@ const HKMultiplayer = (() => {
       _broadcast({ type: 'race_clock', t: Math.round(engine.raceClockSec * 100) / 100 }, 0);
       return;
     }
-    // 騎師實時對戰模式：每 55ms (~18Hz) 廣播精簡快照，客端配合 60fps 速度推算與本地轉向預測！
-    if (now - lastBroadcastMs < 55 && engine.phase !== 'finished') return;
+    // 騎師實時對戰模式：每 75ms (~13.3Hz) 廣播精簡快照 (避開公共 Broker 限流，客端配合 60fps 速度推算與本地轉向預測仍極致順滑！)
+    if (now - lastBroadcastMs < 75 && engine.phase !== 'finished') return;
     lastBroadcastMs = now;
     _broadcast({ type: 'race_frame', snap: engine.exportLiveSnapshot() }, 0);
   }
@@ -810,19 +898,31 @@ const HKMultiplayer = (() => {
       room.locked = false; // 全日完賽，解鎖房主設定！
     }
 
-    // 精簡完賽封包 (移除龐大 replayData，由客端本地已接收影格重建重播，秒速送達！)
-    const lightOutcome = {
-      results: outcome.results,
-      isPhotoFinish: outcome.isPhotoFinish,
-      jockeyReports: outcome.jockeyReports
-    };
+    // 超精簡完賽封包 (~1.3KB，縮小 90% 防丟包) + 房主本地快取 + 兩次自動備援補發確保 100% 參加者收到！
+    const compactOutcome = _packOutcomeForWire(outcome, room.currentRaceIdx);
+    lastFinishedRace = { raceIdx: room.currentRaceIdx, outcome: compactOutcome };
 
     _syncRoomToAll();
-    _broadcast({ type: 'race_finish', outcome: lightOutcome, room: _cleanRoomForWire(room) }, 1);
+    const wireRoom = _cleanRoomForWire(room);
+    const finishMsg = { type: 'race_finish', outcome: compactOutcome, room: wireRoom };
+    _broadcast(finishMsg, 1);
+
+    // 備援重送機制：防止客端剛巧於衝線瞬間網絡閃斷或 Broker 掉包 (客端已去重，不會重複彈出)
+    _clearFinishRetries();
+    const expectedIdx = room.currentRaceIdx;
+    [950, 2600].forEach(delayMs => {
+      const tid = setTimeout(() => {
+        if (role !== 'host' || !room || room.phase !== 'results' || room.currentRaceIdx !== expectedIdx || !lastFinishedRace) return;
+        _broadcast({ type: 'race_finish', outcome: lastFinishedRace.outcome, room: _cleanRoomForWire(room) }, 1);
+      }, delayMs);
+      finishRetryTimers.push(tid);
+    });
   }
 
   function hostAdvanceRace(nextIdx) {
     if (role !== 'host' || !room) return;
+    _clearFinishRetries();
+    lastFinishedRace = null;
     const totalRaces = room._meetingRef ? room._meetingRef.races.length : 8;
     if (nextIdx >= totalRaces) {
       room.dayFinished = true;
@@ -937,6 +1037,22 @@ const HKMultiplayer = (() => {
     }
   }
 
+  function requestFinishSync(raceIdx = null) {
+    if (role !== 'guest' || !room) return;
+    const now = Date.now();
+    if (now - lastFinishReqMs < 900) return;
+    lastFinishReqMs = now;
+    _sendToHost({
+      type: 'finish_sync_req',
+      raceIdx: typeof raceIdx === 'number' ? raceIdx : room.currentRaceIdx
+    }, 1);
+  }
+
+  function requestRoomSync() {
+    if (role !== 'guest' || !room) return;
+    _sendToHost({ type: 'sync_req', raceIdx: room.currentRaceIdx }, 1);
+  }
+
   // ==================== 客端 60fps 平滑插值代理 + 本地重播錄製 ====================
   function createRemoteProxy(race, mode, localPlayerId, humanPlayers, betHorseNums) {
     const betSet = new Set(betHorseNums || []);
@@ -960,6 +1076,8 @@ const HKMultiplayer = (() => {
       whipsUsed: 0,
       maxWhips: 12,
       isPhotoFinish: false,
+      lastSnapMs: performance.now(),
+      lastStallSyncMs: 0,
       input: { up: false, down: false, hold: false, urge: false },
       particles: [],
       localReplayFrames: [],
@@ -995,6 +1113,7 @@ const HKMultiplayer = (() => {
 
       applySnapshot(snap) {
         if (!snap) return;
+        this.lastSnapMs = performance.now();
         const prevPhase = this.phase;
         this.phase = snap.ph;
         this.countdownTimer = snap.cd;
@@ -1077,22 +1196,36 @@ const HKMultiplayer = (() => {
           return;
         }
 
-        // 速度推算 (Dead-Reckoning)：封包到達空檔間以真實速度持續 60fps 推進馬匹，徹底根除走走停停卡頓！
+        // 速度推算 (Dead-Reckoning)：封包到達空檔間以真實速度持續 60fps 推進馬匹；若逾 2.2 秒無房主影格，自動平緩停步並請求同步，絕不原地空跑卡死！
+        const nowPerf = performance.now();
+        const sinceSnapMs = nowPerf - (this.lastSnapMs || nowPerf);
+        const isStalled = this.phase !== 'finished' && sinceSnapMs > 2200;
+        if (isStalled && nowPerf - (this.lastStallSyncMs || 0) > 2000) {
+          this.lastStallSyncMs = nowPerf;
+          requestFinishSync();
+          requestRoomSync();
+        }
+
         const speedMult = this.phase === 'photo_slowmo' ? 0.35 : 1.0;
         const simDt = clamped * 2.45 * speedMult; // 與 engine.js TIME_SCALE 同步
-        if (this.phase !== 'finished') {
+        if (this.phase !== 'finished' && !isStalled) {
           this.raceClockSec += simDt;
         }
 
         const posBlend = Math.min(1, clamped * 8.5);
         const laneBlend = Math.min(1, clamped * 9.5);
         const myLaneBlend = Math.min(1, clamped * 4.5); // 自己座騎優先吃本地即時轉向預測
+        const maxPostFinishX = this.race.distance + 42;
 
         for (const r of this.runners) {
-          // 1. 連續速度積分 (本機位置與目標位置同步往前跑，絕不煞車卡頓!)
-          const stepX = r.speed * simDt * (r.finished ? 0.7 : 1.0);
-          r.x += stepX;
-          r.targetX += stepX;
+          // 過終點後或斷流逾時時自然收韁減速，絕不讓馬匹無限跑出賽道或永遠原地空跑！
+          if (r.finished || r.x >= this.race.distance || this.phase === 'finished' || isStalled) {
+            r.speed = Math.max(0, r.speed * (1 - clamped * (isStalled ? 3.2 : 2.2)));
+          }
+          // 1. 連續速度積分 (本機位置與目標位置同步往前跑，過終點後限制於收韁區內)
+          const stepX = r.speed * simDt * (r.finished ? 0.65 : 1.0);
+          r.x = Math.min(maxPostFinishX, r.x + stepX);
+          r.targetX = Math.min(maxPostFinishX, r.targetX + stepX);
           r.stridePhase += r.speed * clamped * (r.finished ? 0.9 : 1.45);
 
           // 2. 平滑校正與房主之間的細微網絡誤差
@@ -1186,6 +1319,8 @@ const HKMultiplayer = (() => {
     reportBetPrize,
     sendGuestInput,
     sendGuestAction,
+    requestFinishSync,
+    requestRoomSync,
     createRemoteProxy
   };
 })();
