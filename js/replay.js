@@ -12,7 +12,12 @@ const HKReplayPlayer = (() => {
       this.canvas = canvas;
       this.data = replayData;
       this.race = replayData.race;
-      this.frames = replayData.frames || [];
+      this.frames = [];
+      for (const frame of replayData.frames || []) {
+        const last = this.frames[this.frames.length - 1];
+        if (last && frame.t === last.t) this.frames[this.frames.length - 1] = frame;
+        else this.frames.push(frame);
+      }
       this.events = replayData.events || [];
       this.onUpdateUI = callbacks.onUpdateUI || (() => {});
       this.onCommentaryEvent = callbacks.onCommentaryEvent || (() => {});
@@ -68,7 +73,11 @@ const HKReplayPlayer = (() => {
           rank: h.draw
         })),
         getSortedRunners: () => {
-          return [...this.mockEngine.runners].sort((a, b) => b.x - a.x);
+          return [...this.mockEngine.runners].sort((a, b) => {
+            if (a.finished && b.finished && Number.isFinite(a.finishTime) && Number.isFinite(b.finishTime)) return a.finishTime - b.finishTime;
+            if (a.finished !== b.finished) return a.finished ? -1 : 1;
+            return b.x - a.x;
+          });
         },
         getLeader: () => {
           return this.mockEngine.getSortedRunners()[0];
@@ -289,8 +298,8 @@ const HKReplayPlayer = (() => {
 
       for (let i = 0; i < this.mockEngine.runners.length; i++) {
         const runner = this.mockEngine.runners[i];
-        const a = fA.runners[i];
-        const b = fB.runners[i];
+        const a = fA.runners.find(r => r.n === runner.horse.number);
+        const b = fB.runners.find(r => r.n === runner.horse.number);
         if (!a || !b) continue;
         runner.x = a.x + (b.x - a.x) * alpha;
         runner.lane = a.l + (b.l - a.l) * alpha;
@@ -298,9 +307,15 @@ const HKReplayPlayer = (() => {
         runner.stridePhase = a.sp + (b.sp - a.sp) * alpha;
         runner.whipBoostTimer = a.wb + (b.wb - a.wb) * alpha;
         runner.whipAnimTimer = a.wa + (b.wa - a.wa) * alpha;
-        runner.isDrafting = Boolean(a.d);
-        runner.isBoxed = Boolean(a.b);
-        runner.finished = Boolean(a.f);
+        const discrete = alpha >= 1 ? b : a;
+        runner.isDrafting = Boolean(discrete.d);
+        runner.isBoxed = Boolean(discrete.b);
+        runner.finishTime = Number.isFinite(b.ft) ? b.ft : Number.isFinite(a.ft) ? a.ft : null;
+        runner.finished = runner.finishTime !== null ? t >= runner.finishTime : Boolean(discrete.f);
+        if (Number.isFinite(a.st) && Number.isFinite(b.st)) {
+          runner.stamina = a.st + (b.st - a.st) * alpha;
+          runner.maxStamina = a.ms + (b.ms - a.ms) * alpha;
+        }
       }
 
       const sorted = this.mockEngine.getSortedRunners();
