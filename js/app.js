@@ -2777,6 +2777,8 @@
         l: round2(r.l),
         s: round2(r.s),
         sp: round2(r.sp),
+        ...(Number.isFinite(r.st) ? { st: round2(r.st), ms: round2(r.ms) } : {}),
+        ...(Number.isFinite(r.ft) ? { ft: Math.round(r.ft * 10000) / 10000 } : {}),
         wb: round2(r.wb),
         wa: round2(r.wa),
         d: r.d ? 1 : 0,
@@ -2787,7 +2789,7 @@
     const { savedReplayBundle, results: _oldRes, ...cleanRace } = rd.race || {};
     return {
       type: 'hk_racing_replay',
-      version: 1,
+      version: rd.engineVersion === 2 ? 2 : 1,
       savedAt: new Date().toISOString(),
       meetingName: bundle.meetingName || (state.meeting ? state.meeting.name : ''),
       isPhotoFinish: Boolean(bundle.isPhotoFinish),
@@ -2807,7 +2809,9 @@
         betHorseNums: Array.isArray(rd.betHorseNums) ? rd.betHorseNums : [],
         frames: compactFrames,
         events: Array.isArray(rd.events) ? rd.events : [],
-        winnerTime: rd.winnerTime || 0
+        winnerTime: rd.winnerTime || 0,
+        engineVersion: rd.engineVersion || 1,
+        marginBasis: rd.marginBasis || 'legacy'
       }
     };
   }
